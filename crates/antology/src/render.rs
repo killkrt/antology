@@ -229,6 +229,7 @@ impl Renderer {
         targets: &Targets,
         resolve: &wgpu::TextureView,
         globals: &Globals,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(globals));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -244,7 +245,7 @@ impl Renderer {
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes,
             occlusion_query_set: None,
             multiview_mask: None,
         });

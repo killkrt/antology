@@ -11,6 +11,7 @@ use winit::window::Window;
 
 use crate::backend::{GpuCtx, SimBackend};
 use crate::render::{Globals, Renderer, Targets};
+use crate::timing::{GpuTimer, GpuTimes};
 
 pub struct Gpu {
     pub window: Arc<Window>,
@@ -22,6 +23,9 @@ pub struct Gpu {
     view_format: wgpu::TextureFormat,
     targets: Targets,
     renderer: Renderer,
+    timer: Option<GpuTimer>,
+    /// Latest GPU pass timings that came back.
+    pub gpu_times: Option<GpuTimes>,
     /// Adapter summary for the status line.
     pub adapter_line: String,
     /// Selected device limits for the status line.
@@ -100,8 +104,22 @@ impl Gpu {
 
         let targets = Targets::new(&device, config.width, config.height, view_format);
         let renderer = Renderer::new(&device, view_format).await?;
+        let timer = GpuTimer::new(&device, &queue);
 
-        Ok(Self { window, surface, device, queue, config, view_format, targets, renderer, adapter_line, limits_line })
+        Ok(Self {
+            window,
+            surface,
+            device,
+            queue,
+            config,
+            view_format,
+            targets,
+            renderer,
+            timer,
+            gpu_times: None,
+            adapter_line,
+            limits_line,
+        })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -121,7 +139,24 @@ impl Gpu {
     }
 
     pub fn ctx(&self) -> GpuCtx<'_> {
-        GpuCtx { device: &self.device, queue: &self.queue }
+        GpuCtx { device: &self.device, queue: &self.queue, timer: self.timer.as_ref() }
+    }
+
+    /// Clones of the device and queue (cheap handles) for async set-up work.
+    pub fn handles(&self) -> (wgpu::Device, wgpu::Queue) {
+        (self.device.clone(), self.queue.clone())
+    }
+
+    /// Once per frame: let finished readbacks run their callbacks (native:
+    /// only `poll` does; web: no-op) and pick up the newest GPU timings
+    /// (returned when a new sample came back).
+    pub fn poll(&mut self) -> Option<GpuTimes> {
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        let t = self.timer.as_ref().and_then(GpuTimer::poll);
+        if t.is_some() {
+            self.gpu_times = t;
+        }
+        t
     }
 
     /// Bind a simulation backend's buffers for rendering.
@@ -152,8 +187,15 @@ impl Gpu {
             .texture
             .create_view(&wgpu::TextureViewDescriptor { format: Some(self.view_format), ..Default::default() });
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
-        self.renderer.encode(&self.queue, &mut encoder, &self.targets, &view, globals);
+        let timestamps = self.timer.as_ref().map(GpuTimer::render_writes);
+        self.renderer.encode(&self.queue, &mut encoder, &self.targets, &view, globals, timestamps);
+        if let Some(t) = &self.timer {
+            t.resolve(&mut encoder);
+        }
         self.queue.submit([encoder.finish()]);
+        if let Some(t) = &self.timer {
+            t.after_submit();
+        }
         self.window.pre_present_notify();
         self.queue.present(frame);
         true

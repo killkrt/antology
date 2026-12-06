@@ -72,7 +72,7 @@ use crate::grid::Grid;
 use crate::params::{Params, SPEED_SPREAD};
 use crate::population::{CONTROL_DEAD, Population, control_alive, control_colony};
 use crate::rng::{hash2, hash3, pcg, unit, wrap_pi, wrap_tau};
-use crate::scenario::{Circle, Scenario, food_radius};
+use crate::scenario::{Circle, ColonySpec, Scenario, food_radius};
 use crate::{
     ANT_RADIUS, CHANNELS_PER_COLONY, CONTACT_DIST, FIELD_CELL, MAX_COLONIES, SIM_DT, STRIDE, TO_FOOD, TO_HOME,
 };
@@ -170,6 +170,7 @@ impl FoodPile {
     }
 }
 
+#[derive(Clone)]
 pub struct Sim {
     scenario: Scenario,
     ants: Vec<Ant>,
@@ -262,12 +263,7 @@ impl Sim {
 
     fn refresh_nests(&mut self) {
         self.nests.clear();
-        self.nests.extend(
-            self.scenario
-                .colonies
-                .iter()
-                .map(|c| Circle { r: c.nest.r.max(NEST_GROWTH * (c.population as f32).sqrt()), ..c.nest }),
-        );
+        self.nests.extend(self.scenario.colonies.iter().map(effective_nest));
     }
 
     pub fn set_params(&mut self, params: Params) {
@@ -394,9 +390,7 @@ impl Sim {
         let spawned = self.population.take_spawned();
         for (c, &k) in spawned.iter().enumerate() {
             if k > 0 {
-                let r0 = self.nests[c].r + ANT_RADIUS;
-                let area = r0 * r0 + k as f32 * ANT_RADIUS * ANT_RADIUS / SPAWN_PACKING;
-                self.spawn_radius[c] = area.sqrt();
+                self.spawn_radius[c] = spawn_radius(self.nests[c], k);
             }
         }
         let wall = self.scenario.half - ANT_RADIUS;
@@ -761,6 +755,19 @@ impl Sim {
             }
         }
     }
+}
+
+/// Effective nest of a colony: the authored disc, its radius grown with the
+/// population (`NEST_GROWTH`). Shared with the GPU backend.
+pub fn effective_nest(c: &ColonySpec) -> Circle {
+    Circle { r: c.nest.r.max(NEST_GROWTH * (c.population as f32).sqrt()), ..c.nest }
+}
+
+/// Outer radius of the ring around `nest` over which `spawned` new ants are
+/// scattered (`SPAWN_PACKING`). Shared with the GPU backend.
+pub fn spawn_radius(nest: Circle, spawned: u32) -> f32 {
+    let r0 = nest.r + ANT_RADIUS;
+    (r0 * r0 + spawned as f32 * ANT_RADIUS * ANT_RADIUS / SPAWN_PACKING).sqrt()
 }
 
 /// Mass of an ant for splitting corrections: carrying ants are heavier, so

@@ -9,9 +9,9 @@ Documents to read at the start of a session:
 
 ## Current state
 
-- **Current milestone:** M3 — rendering and first colony: **done**, merged into `main` and pushed (deploys to Pages). Next milestone: M4.
-- **Active branch:** none: `main` (the M3 branch `feature/m3-render` is merged).
-- **Next step:** M4 in a NEW session, on a new branch `feature/m4-gpu-sim` from `main`: read `MILESTONES.md` § M4, "M3 status" (backend seam: a `GpuBackend` must write the same three buffers with the same layouts) and "M2 result" (GPU port notes).
+- **Current milestone:** M4 — GPU simulation: **done**, merged into `main` and pushed (deploys to Pages). Next milestone: M5.
+- **Active branch:** none: `main` (the M4 branch `feature/m4-gpu-sim` is merged).
+- **Next step:** M5 in a NEW session on `feature/m5-ui-tools` from `main`: read `MILESTONES.md` § M5 and "M4 result" (backend seam unchanged; `SimStats.overlap`, GPU timer, `measure=S` path).
 
 ## Milestones
 
@@ -23,7 +23,7 @@ Scope and acceptance criteria: [`MILESTONES.md`](MILESTONES.md).
 | M1 | Scaffold and deploy | done | `feature/m1-scaffold` | Live on Pages; native, Chrome, Safari checked |
 | M2 | Simulation reference model (CPU) | done | `feature/m2-sim-reference` | Merged into `main`. Weiss et al. Algorithm 1 + 3 traffic rules; crowd 10k 4 % overlap, foraging 0.4 % |
 | M3 | Rendering and first colony | done | `feature/m3-render` | Merged into `main`. Chrome 158: 60 fps at 3000 ants (CPU backend), trails at ~1 min |
-| M4 | GPU simulation | todo | `feature/m4-gpu-sim` | First Chrome performance measurement |
+| M4 | GPU simulation | done | `feature/m4-gpu-sim` | Chrome 158: 10k 60.00 fps / 0.00 % dropped (sim 1.8 ms, render 6.7 ms GPU); 50k 59.98 fps |
 | M5 | UI shell and basic tools | todo | `feature/m5-ui-tools` | |
 | M6 | Rocks | todo | `feature/m6-rocks` | |
 | M7 | Follow, population, parameters | todo | `feature/m7-follow-params` | Decide T4 (follow camera) |
@@ -46,6 +46,8 @@ Status values: `todo`, `in-progress`, `blocked`, `done`.
 - 2026-12-06 — M2 agent decisions: paper values kept (blend 0.0385, 1 + 6 iterations, omega 1.2); horizon 1 s / range 6 / strength 0.3 (Pezzza: 2.5 s; 1 s is enough here and costs a quarter); carrier mass 3; no friction / XSPH / acceleration clamp; nest radius `max(authored, 0.1 sqrt(population))`; deposits per distance walked; heavy 10k crowd test kept out of the default test run (`#[ignore]`), a 2k version runs in CI.
 - 2026-12-06 — M2 owner answer: step-time numbers of M2 are exploratory (machine not confirmed idle); no formal timing run.
 
+- 2026-12-06 — M4 release: committed, fast-forward merged into `main` and pushed by the agent **on the owner's explicit request** (one-off; ask for every milestone).
+- 2026-12-06 — M4 agent decisions: see "M4 result" (all-GPU step in one compute pass per frame, step counter / food / counters in a GPU `SimState` buffer, automatic pipeline layouts, re-synced diff steps as the port criterion, default backend `gpu` with 10,000 ants).
 - 2026-12-06 — M3 release: committed, fast-forward merged into `main` and pushed by the agent **on the owner's explicit request** (one-off; ask for every milestone).
 - 2026-12-06 — M3 agent decisions: see "M3 result" (default 3000 ants, `ANT_SCALE` 0.75, palette, 4x MSAA, 80 % framing, constants generated from Rust into WGSL, naga dev-dependency for shader tests).
 - 2026-12-06 — M2 release: the fast-forward merge of `feature/m2-sim-reference` into `main` and the push were done by the agent **on the owner's explicit request** (again a one-off; ask for every milestone).
@@ -64,6 +66,38 @@ Status values: `todo`, `in-progress`, `blocked`, `done`.
 - 2026-12-06 — Repo created with documents only (owner choice); spike code is ported milestone by milestone from `killkrt/antology_spike` @ `e6db9b2`.
 - 2026-12-06 — Repo named `antology`, **private for now** (owner choice; GitHub Pages on a free account needs it public — make it public before the first deploy). The spike repo was renamed to `antology_spike` (owner choice).
 - 2026-12-06 — Architecture: Option C (all GPU), from the spike recommendation.
+
+## M4 result (2026-12-06)
+
+Design (agent decisions; details in the module docs of `crates/antology/src/backend/gpu.rs`, `gpubench.rs`, `measure.rs`, `timing.rs`, `readback.rs`):
+- `backend::GpuBackend` (`crates/antology/src/backend/gpu.rs`): every stage of `antsim::Sim::step` as compute kernels, writing the same three render buffers (ants, mounds, field). WGSL in `crates/antology/src/shaders/`: `sim_common.wgsl` (shared sim structs / hash helpers, prepended to every module after `common.wgsl`), `grid.wgsl` + `scan.wgsl` (counting sort, used for the look grid, the contact grid and the overlap measurement), `spawn.wgsl`, `behaviour.wgsl`, `contacts.wgsl`, `finish.wgsl`, `field.wgsl`, `food.wgsl`.
+- Step counter, food remaining, claims, delivered and per-step counters live in one GPU `SimState` buffer (several steps per frame are encoded in one submission, so nothing per step comes from the uniform); it is copied to a non-blocking readback pool once per frame for the status line.
+- Overlap statistic (same as `antsim::measure_contacts`) measured on the GPU on request (grid rebuilt on the final positions + reduction kernel).
+- Headless diff harness `--gpubench` (native, `crates/antology/src/gpubench.rs`); GPU timestamp timer; `?measure=S&report=PORT` unattended Chrome path + `tools/result_listener.py` / `tools/browser_batch.sh`.
+- Default backend becomes `gpu` with 10,000 ants; `backend=cpu` stays (3,000 ants default).
+
+Done so far:
+- [x] All kernels written; naga validation of every module + WGSL/Rust size checks green (`cargo test --release -p antology`).
+- [x] Diff harness `--gpubench` passes at 1k and 10k (2026-12-06, native Metal, Apple M4). Two comparisons: free-running (steps 1 / 2 / 10) and **re-synced single steps** (CPU state loaded into a second GPU backend, one step each, at steps 1, 10, 60, 300, 600 and 1800): re-synced max |Δpos| 2e-7 .. 2e-5, 0 ants beyond 1e-4, field max |Δcell| ≤ 1 deposit quantum, deliveries / food identical (e.g. 611 / 611 at 30 s, 10k). Free-running diverges as expected (contact-count flips of the averaged Jacobi: 285 of 10k ants beyond 1e-3 after 10 steps; field sums within 6e-4). Thresholds and reasons in `gpubench.rs` docs.
+- [x] Free-running statistics agree (10k, 30 s): overlap 0.46 % GPU / 0.41 % CPU, delivered 635 / 610, carrying 1,141 / 1,196, inside 127 / 115.
+- [x] **Crowd criterion on the GPU** (crush 10k, `--scenario=crush --cpu=0`): mean overlap 4.019 % at 30 s, 4.022 % at 60 s, pairs 28,389 → 28,411 (M2 CPU: 4.02 %, 28,430 → 28,427). The GPU `measure` kernel matches `antsim::measure_contacts` on the same state at every checkpoint.
+- [x] Exploratory headless GPU step time (machine not confirmed idle): 10k default ~0.5 ms / step, crush 10k ~0.55 ms; CPU 9–15 ms.
+- [x] Headless `--shot --backend=gpu` at 10k / 60 s: four trails nest ↔ piles, carriers, traffic at the nest (same look as the CPU backend).
+- [x] **Chrome check** (2026-12-06, agent-run with the owner's permission, **machine confirmed idle**), Chrome 158.0.8127.108, MacBook Air M4, canvas 2400×1584 px, default framing (target (0, 0), distance 290.5, yaw -0.60, pitch 0.90; 80 % of the 200×200 world), `tools/browser_batch.sh Chrome ... "ants=10000&measure=60" "ants=50000&measure=60"`:
+  - **10,000 ants, 60 s: 60.00 fps, mean 16.67 ms, 0.00 % > 25 ms, max 18.7 ms**; GPU timestamps: sim 1.76 ms / frame, render 6.66 ms; 2,023 delivered at t = 62.5 s, overlap 0.45 %. **M4 acceptance met.**
+  - 50,000 ants (information): 59.98 fps, mean 16.67 ms, 0.06 % > 25 ms, max 34.1 ms; sim 2.60 ms, render 10.30 ms; overlap 0.30 %.
+- [x] **WebKit smoke check**: Safari 27.2 (macOS), 10k, 10 s: runs, no shader errors, 60.00 fps, 0.00 % dropped (sim 2.63 ms, render 5.31 ms).
+- [x] Unit tests (workspace), clippy on both targets, `cargo fmt --check`: clean. `trunk build --release --public-url /antology/` builds.
+
+Delivered files: `backend/gpu.rs` (`GpuBackend`, `SimParams` / `GridParams` / `SimState` / `Pile` mirrors, `snapshot` / `load` / `set_crush` for the headless tools), `shaders/{sim_common,grid,scan,spawn,behaviour,contacts,finish,field,food}.wgsl`, `readback.rs` (non-blocking pool), `timing.rs` (`GpuTimer`, sim + render pass timestamps), `measure.rs` (`measure=S`), `gpubench.rs`, `tools/result_listener.py`, `tools/browser_batch.sh` (Chrome / Safari, closes only its own tabs by URL). `antsim`: `effective_nest`, `spawn_radius` (shared formulas), `Sim: Clone`. `shader.rs`: prefix = constants + `common.wgsl` + `sim_common.wgsl` (simulation constants generated from `antsim`). Status line: `gpu sim` / `gpu render` ms and overlap %. Default backend `gpu` with 10,000 ants.
+
+Known issues / notes for later milestones:
+- Rendering dominates at high counts (50k: render 10.3 ms vs sim 2.6 ms GPU in Chrome): M12 LOD / culling; ants are still drawn for every slot.
+- Population edits (M7): `GpuBackend` keeps the CPU `Population`; add `set_population` = edit control words, upload the dirty range to the `control` buffer, recompute nest / spawn radius in `SimParams` (the spawn kernel already respawns / kills on a changed word). Capacity is still = population (T7 device cap: M7 / M12).
+- `GpuBackend::load` is native-only (diff harness); persistence (M11) does not save per-ant state.
+- The overlap measurement runs on every status refresh (500 ms): one extra grid build + reduction, negligible.
+- Free-running CPU vs GPU trajectories diverge within ~10 steps (contact-count flips); see `CLAUDE.md` pitfalls.
+- Chrome quantises GPU timestamps (100 µs); the means over 3,600 samples are fine.
 
 ## M3 result (2026-12-06)
 
@@ -145,6 +179,8 @@ Still valid; the implementation and measurements are in "M2 result" above.
 ## Session log
 
 <!-- Newest first. Format: YYYY-MM-DD — milestone — what changed, where it stopped, next step -->
+
+- 2026-12-06 — M4 — done on `feature/m4-gpu-sim`, committed, merged into `main` and pushed on the owner's request. GPU backend (all stages in WGSL), diff harness with re-synced steps (PASS 1k / 10k), crowd 4.02 % on the GPU, Chrome 10k 60.00 fps / 0 % dropped, 50k 59.98 fps, Safari smoke OK, browser batch tooling. Next: M5 in a new session.
 
 - 2026-12-06 — M3 — done. Backend seam + CPU backend, shared WGSL with generated constants and naga tests, instanced ants / mounds / overlay renderer (4x MSAA), F1 desktop camera + keys, fixed-step clock, headless `--shot` tool. Chrome check passed (60 fps, 0 % dropped, trails at 81 s). Merged into `main` on the owner's request and pushed. Next: M4 in a new session.
 

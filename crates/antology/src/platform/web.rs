@@ -98,6 +98,18 @@ pub fn user_agent() -> String {
     web_sys::window().and_then(|w| w.navigator().user_agent().ok()).unwrap_or_default()
 }
 
+/// `?report=PORT`: send a result line to `http://localhost:PORT/` with
+/// `navigator.sendBeacon` (unattended browser batches collect it with
+/// `tools/result_listener.py`). Returns whether a report was sent (the app
+/// then halts: a finished measurement tab must not keep simulating).
+pub fn report(text: &str) -> bool {
+    let Some(port) = query_param("report").and_then(|p| p.parse::<u16>().ok()) else { return false };
+    if let Some(w) = web_sys::window() {
+        let _ = w.navigator().send_beacon_with_opt_str(&format!("http://localhost:{port}/"), Some(text));
+    }
+    true
+}
+
 /// Browsers always present with vsync.
 pub fn vsync() -> bool {
     true

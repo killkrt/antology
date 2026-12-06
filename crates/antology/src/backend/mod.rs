@@ -6,12 +6,15 @@
 //! - `cpu` (M3, kept afterwards as `backend=cpu`): `antsim::Sim` on the CPU,
 //!   buffers uploaded with `queue.write_buffer` every frame. Debug backend and
 //!   reference; holds 60 fps only at a few thousand ants.
-//! - `gpu` (M4): the same rules in WGSL compute shaders writing the same
-//!   buffers (same layouts) — nothing on the CPU needs this frame's results.
+//! - `gpu` (M4, default): the same rules in WGSL compute shaders writing the
+//!   same buffers (same layouts) — nothing on the CPU needs this frame's
+//!   results; statistics come back through a non-blocking readback pool.
 
 mod cpu;
+pub mod gpu;
 
 pub use cpu::CpuBackend;
+pub use gpu::GpuBackend;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -39,6 +42,8 @@ pub const MOUND_COUNT: usize = antsim::MAX_COLONIES + antsim::MAX_FOOD_PILES;
 pub struct GpuCtx<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
+    /// GPU timestamp timer (if the adapter offers `timestamp-query`).
+    pub timer: Option<&'a crate::timing::GpuTimer>,
 }
 
 /// The buffers the renderer reads. Stable for the backend's lifetime.
@@ -69,6 +74,9 @@ pub struct SimStats {
     pub delivered: u64,
     pub food_remaining: u64,
     pub steps: u32,
+    /// Last overlap measurement (`request_overlap`), same statistic as
+    /// `antsim::measure_contacts`.
+    pub overlap: Option<antsim::ContactStats>,
 }
 
 pub trait SimBackend {
@@ -81,6 +89,9 @@ pub trait SimBackend {
     /// `field` = the pheromone overlay is shown this frame.
     fn prepare(&mut self, gpu: &GpuCtx, field: bool);
     fn stats(&self) -> SimStats;
+    /// Measure the overlap statistic after the next step (it shows up in
+    /// `stats().overlap` once it is back).
+    fn request_overlap(&mut self) {}
     /// CPU time of the last step in ms (CPU backend), for the status line.
     fn last_step_ms(&self) -> Option<f64> {
         None

@@ -4,26 +4,46 @@
 //! Parameters (web `?name=value`, native `--name=value`):
 //! - `ontop`    native only: keep the window above other windows (scripted runs)
 //! - `vsync=0`  native only: present without vsync (browsers always vsync)
-//! - `ants=N`   population of the default scenario (default 3000)
-//! - `backend=cpu` simulation backend (only `cpu` until M4)
+//! - `ants=N`   population of the default scenario (default 10000 on the GPU
+//!   backend, 3000 on the CPU backend)
+//! - `backend=gpu|cpu` simulation backend (default `gpu`)
+//! - `measure=S` fixed-length measurement after a 3 s warm-up; prints / logs
+//!   one `MEASURE` line (`measure.rs`)
+//! - `report=PORT` web only: send the `MEASURE` line to a local listener and
+//!   halt (`tools/result_listener.py`, `tools/browser_batch.sh`)
+//! - `quit`     native only: exit after the measurement
 //! - `shot=FILE` native only: headless offscreen picture, no window (`shot.rs`)
+//! - `gpubench` native only: headless CPU-vs-GPU diff and GPU timing (`gpubench.rs`)
 
 mod app;
 mod backend;
 mod camera;
 mod frame_stats;
 mod gpu;
+#[cfg(not(target_arch = "wasm32"))]
+mod gpubench;
+mod measure;
 mod mesh;
 mod platform;
+mod readback;
 mod render;
 mod shader;
 #[cfg(not(target_arch = "wasm32"))]
 mod shot;
+mod timing;
 
 use winit::event_loop::EventLoop;
 
 fn main() {
     platform::init_logging();
+    #[cfg(not(target_arch = "wasm32"))]
+    if platform::query_param("gpubench").is_some() {
+        if let Err(e) = gpubench::run() {
+            log::error!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(path) = platform::query_param("shot") {
         if let Err(e) = shot::run(&path) {

@@ -1,16 +1,17 @@
 //! Headless picture of the rendered scene (native developer tool, no window):
-//! runs the CPU backend for `--at=S` simulated seconds, renders one frame
-//! offscreen with the real renderer and writes a binary PPM.
+//! runs a backend (`--backend=cpu|gpu`, default cpu) for `--at=S` simulated
+//! seconds, renders one frame offscreen with the real renderer and writes a
+//! binary PPM.
 //!
-//! `cargo run --release -p antology -- --shot=<file.ppm> [--at=60] [--ants=3000]
-//!  [--px=1600x1000] [--overlay] [--view=x,z,distance[,yaw,pitch]]`
+//! `cargo run --release -p antology -- --shot=<file.ppm> [--backend=gpu] [--at=60]
+//!  [--ants=3000] [--px=1600x1000] [--overlay] [--view=x,z,distance[,yaw,pitch]]`
 //!
 //! Write into a scratch directory, never into the repo. Convert with
 //! `sips -s format png in.ppm --out out.png`.
 
 use antsim::{SIM_DT, Scenario};
 
-use crate::backend::{CpuBackend, GpuCtx, SimBackend};
+use crate::backend::{CpuBackend, GpuBackend, GpuCtx, SimBackend};
 use crate::camera::OrbitCamera;
 use crate::platform::query_param;
 use crate::render::{Globals, Renderer, Targets};
@@ -34,16 +35,27 @@ pub fn run(path: &str) -> Result<(), String> {
         apply_limit_buckets: false,
     }))
     .map_err(|e| format!("no adapter: {e}"))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-        .map_err(|e| format!("request_device failed: {e}"))?;
-    let ctx = GpuCtx { device: &device, queue: &queue };
+    let (device, queue) = pollster::block_on(
+        adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() }),
+    )
+    .map_err(|e| format!("request_device failed: {e}"))?;
+    let ctx = GpuCtx { device: &device, queue: &queue, timer: None };
 
-    let mut backend = CpuBackend::new(&device, Scenario::default_with_population(ants))?;
+    let scenario = Scenario::default_with_population(ants);
+    let mut backend: Box<dyn SimBackend> = match query_param("backend").as_deref().unwrap_or("cpu") {
+        "cpu" => Box::new(CpuBackend::new(&device, scenario)?),
+        "gpu" => Box::new(pollster::block_on(GpuBackend::new(&device, &queue, scenario))?),
+        other => return Err(format!("unknown backend '{other}'")),
+    };
     let steps = (at / SIM_DT).round() as u32;
     let t0 = std::time::Instant::now();
-    backend.step(&ctx, steps);
-    log::info!("{steps} steps in {:.1} s; {:?}", t0.elapsed().as_secs_f64(), backend.stats());
+    // Chunks of one simulated second (bounded command buffers on the GPU).
+    for k in (0..steps).step_by(60) {
+        backend.step(&ctx, (steps - k).min(60));
+        device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("poll: {e}"))?;
+    }
     backend.prepare(&ctx, overlay);
+    log::info!("{steps} steps in {:.1} s; {:?}", t0.elapsed().as_secs_f64(), backend.stats());
 
     let mut renderer = pollster::block_on(Renderer::new(&device, FORMAT))?;
     renderer.attach(&device, backend.buffers(), &backend.world());
@@ -85,7 +97,7 @@ pub fn run(path: &str) -> Result<(), String> {
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
-    renderer.encode(&queue, &mut encoder, &targets, &view, &globals);
+    renderer.encode(&queue, &mut encoder, &targets, &view, &globals, None);
     encoder.copy_texture_to_buffer(
         out.as_image_copy(),
         wgpu::TexelCopyBufferInfo {

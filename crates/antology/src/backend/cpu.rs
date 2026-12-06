@@ -14,6 +14,8 @@ pub struct CpuBackend {
     mounds: wgpu::Buffer,
     field: wgpu::Buffer,
     last_step_ms: Option<f64>,
+    overlap_requested: bool,
+    overlap: Option<antsim::ContactStats>,
 }
 
 impl CpuBackend {
@@ -23,7 +25,7 @@ impl CpuBackend {
         let ants = storage_buffer(device, "ants (cpu)", size_of_val(sim.ants()) as u64);
         let mounds = storage_buffer(device, "mounds (cpu)", (MOUND_COUNT * size_of::<Mound>()) as u64);
         let field = storage_buffer(device, "field (cpu)", size_of_val(sim.field().values()) as u64);
-        Ok(Self { sim, ants, mounds, field, last_step_ms: None })
+        Ok(Self { sim, ants, mounds, field, last_step_ms: None, overlap_requested: false, overlap: None })
     }
 
     fn mound_table(&self) -> [Mound; MOUND_COUNT] {
@@ -67,6 +69,9 @@ impl SimBackend for CpuBackend {
             self.sim.step(&|| 0.0);
         }
         self.last_step_ms = Some((platform::now_ms() - t0) / steps as f64);
+        if std::mem::take(&mut self.overlap_requested) {
+            self.overlap = Some(self.sim.contact_stats());
+        }
     }
 
     fn prepare(&mut self, gpu: &GpuCtx, field: bool) {
@@ -85,6 +90,7 @@ impl SimBackend for CpuBackend {
             delivered: self.sim.delivered_total(),
             food_remaining: self.sim.food_remaining(),
             steps: self.sim.steps(),
+            overlap: self.overlap,
             ..Default::default()
         };
         for a in self.sim.ants().iter().filter(|a| a.alive()) {
@@ -93,6 +99,10 @@ impl SimBackend for CpuBackend {
             s.carrying += a.carrying() as u32;
         }
         s
+    }
+
+    fn request_overlap(&mut self) {
+        self.overlap_requested = true;
     }
 
     fn last_step_ms(&self) -> Option<f64> {

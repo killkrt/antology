@@ -1,8 +1,12 @@
 //! Application: window, GPU start-up, simulation backend, frame loop, camera
 //! input, status line.
 //!
-//! M3 scope: one colony on the default scenario driven by the CPU backend,
-//! rendered as instanced ants, mounds and the optional pheromone overlay.
+//! One colony on the default scenario, simulated by the GPU backend (M4,
+//! default) or the CPU backend (`backend=cpu`), rendered as instanced ants,
+//! mounds and the optional pheromone overlay. `measure=S` runs a fixed-length
+//! measurement (`measure.rs`); with `report=PORT` the result line goes to a
+//! local listener and the app halts (unattended browser batches, T11);
+//! natively `quit` exits after it.
 //! Controls until the M5 UI (keyboard shortcuts are developer-level):
 //! - mouse (F1 desktop): wheel = zoom, right-drag = orbit, left-drag (the
 //!   navigate tool, the only tool so far), middle-drag or Shift+drag = pan;
@@ -22,17 +26,21 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-use crate::backend::{CpuBackend, SimBackend};
+use crate::backend::{CpuBackend, GpuBackend, SimBackend};
 use crate::camera::OrbitCamera;
 use crate::frame_stats::{DROPPED_MS, FrameStats};
 use crate::gpu::Gpu;
+use crate::measure::Measurement;
 use crate::platform;
 use crate::render::Globals;
+use crate::timing::GpuTimes;
 
-/// Default ant count of the CPU backend: low enough to hold 60 fps in Chrome
-/// with headroom (M2 exploratory step time: ~1 ms per 1k ants, native and V8).
+/// Default ant count of the GPU backend: the desktop guarantee (PRODUCT §2).
 /// Override with `ants=N`.
-const DEFAULT_ANTS: u32 = 3000;
+const DEFAULT_ANTS_GPU: u32 = 10_000;
+/// Default ant count of the CPU backend: low enough to hold 60 fps in Chrome
+/// (M3: 4.6 ms per step at 3k in Chrome).
+const DEFAULT_ANTS_CPU: u32 = 3000;
 const MAX_ANTS: u32 = 200_000;
 const GRID_SPACING: f32 = 10.0;
 /// The initial view frames this fraction of the world (all default food piles
@@ -58,7 +66,8 @@ const KEY_TURN: f32 = 1.5;
 const KEY_ZOOM: f32 = 8.0;
 
 pub enum UserEvent {
-    GpuReady(Result<Gpu, String>),
+    GpuReady(Result<Box<Gpu>, String>),
+    BackendReady(Result<Box<dyn SimBackend>, String>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -120,7 +129,10 @@ impl SimClock {
 }
 
 pub struct App {
+    /// Taken on the first resume (start-up runs once).
     proxy: Option<EventLoopProxy<UserEvent>>,
+    /// For later async work (backend creation).
+    events: Option<EventLoopProxy<UserEvent>>,
     gpu: Option<Gpu>,
     backend: Option<Box<dyn SimBackend>>,
     camera: OrbitCamera,
@@ -131,11 +143,19 @@ pub struct App {
     start_ms: f64,
     last_frame_ms: Option<f64>,
     last_status_ms: f64,
+    measurement: Option<Measurement>,
+    /// Set after a reported measurement: no more frames.
+    halted: bool,
 }
 
 impl App {
     pub fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
+        let measurement = platform::query_param("measure")
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|&s| s > 0.0)
+            .map(|s| Measurement::new(s, platform::now_ms()));
         Self {
+            events: Some(proxy.clone()),
             proxy: Some(proxy),
             gpu: None,
             backend: None,
@@ -147,6 +167,8 @@ impl App {
             start_ms: platform::now_ms(),
             last_frame_ms: None,
             last_status_ms: f64::NEG_INFINITY,
+            measurement,
+            halted: false,
         }
     }
 
@@ -159,31 +181,54 @@ impl App {
         self.camera.frame(self.half_world() * FRAME_FRACTION, aspect);
     }
 
+    /// Create the simulation backend (`backend=gpu|cpu`, `ants=N`); the GPU
+    /// backend is built asynchronously and arrives as `BackendReady`.
     fn start_simulation(&mut self) -> Result<(), String> {
-        let gpu = self.gpu.as_mut().ok_or("no GPU")?;
-        let ants = platform::query_param("ants").and_then(|v| v.parse::<u32>().ok()).unwrap_or(DEFAULT_ANTS);
-        let ants = ants.clamp(1, MAX_ANTS);
-        let backend_name = platform::query_param("backend").unwrap_or_else(|| "cpu".into());
-        let scenario = Scenario::default_with_population(ants);
-        let backend: Box<dyn SimBackend> = match backend_name.as_str() {
-            "cpu" => Box::new(CpuBackend::new(gpu.ctx().device, scenario)?),
-            other => return Err(format!("unknown backend '{other}' (available: cpu)")),
-        };
-        gpu.attach(backend.as_ref());
-        log::info!("simulation: backend {}, {ants} ants, world {:?}", backend.name(), backend.world());
-        self.backend = Some(backend);
+        let gpu = self.gpu.as_ref().ok_or("no GPU")?;
+        let backend_name = platform::query_param("backend").unwrap_or_else(|| "gpu".into());
+        let default_ants = if backend_name == "cpu" { DEFAULT_ANTS_CPU } else { DEFAULT_ANTS_GPU };
+        let ants = platform::query_param("ants").and_then(|v| v.parse::<u32>().ok()).unwrap_or(default_ants);
+        let scenario = Scenario::default_with_population(ants.clamp(1, MAX_ANTS));
+        match backend_name.as_str() {
+            "cpu" => {
+                let backend = CpuBackend::new(gpu.ctx().device, scenario)?;
+                self.backend_ready(Box::new(backend));
+            }
+            "gpu" => {
+                let (device, queue) = gpu.handles();
+                let proxy = self.events.clone().ok_or("no event proxy")?;
+                platform::spawn(async move {
+                    let result =
+                        GpuBackend::new(&device, &queue, scenario).await.map(|b| Box::new(b) as Box<dyn SimBackend>);
+                    let _ = proxy.send_event(UserEvent::BackendReady(result));
+                });
+            }
+            other => return Err(format!("unknown backend '{other}' (available: gpu, cpu)")),
+        }
         Ok(())
     }
 
+    fn backend_ready(&mut self, backend: Box<dyn SimBackend>) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.attach(backend.as_ref());
+        }
+        log::info!("simulation: backend {}, world {:?}", backend.name(), backend.world());
+        self.backend = Some(backend);
+        self.reset_view();
+    }
+
     fn redraw(&mut self) {
+        if self.halted {
+            return;
+        }
         let now = platform::now_ms();
-        let interval = match self.last_frame_ms {
+        let (interval, measured_interval) = match self.last_frame_ms {
             Some(last) if now - last > PAUSE_GAP_MS => {
                 self.stats.break_sequence();
-                SIM_DT as f64 * 1000.0
+                (SIM_DT as f64 * 1000.0, None)
             }
-            Some(last) => now - last,
-            None => SIM_DT as f64 * 1000.0,
+            Some(last) => (now - last, Some(now - last)),
+            None => (SIM_DT as f64 * 1000.0, None),
         };
         self.last_frame_ms = Some(now);
         self.keyboard_camera((interval / 1000.0).min(0.1) as f32);
@@ -191,7 +236,16 @@ impl App {
         let half = self.half_world();
         self.camera.clamp_target(half);
 
-        let (Some(gpu), Some(backend)) = (self.gpu.as_mut(), self.backend.as_mut()) else { return };
+        let Some(gpu) = self.gpu.as_mut() else { return };
+        let gpu_sample = gpu.poll();
+        let Some(backend) = self.backend.as_mut() else {
+            gpu.window.request_redraw();
+            return;
+        };
+        let refresh = now - self.last_status_ms >= STATUS_REFRESH_MS;
+        if refresh {
+            backend.request_overlap();
+        }
         let ctx = gpu.ctx();
         backend.step(&ctx, steps);
         backend.prepare(&ctx, self.overlay);
@@ -203,11 +257,14 @@ impl App {
             GRID_SPACING,
             if self.overlay { OVERLAY_GAIN } else { 0.0 },
         );
-        if gpu.render(&globals) {
+        let presented = gpu.render(&globals);
+        if presented {
             self.stats.frame(now);
         }
+        let done =
+            presented && self.measurement.as_mut().is_some_and(|m| m.frame(now, measured_interval, gpu_sample, steps));
 
-        if now - self.last_status_ms >= STATUS_REFRESH_MS {
+        if refresh || done {
             self.last_status_ms = now;
             self.clock.refresh_reached();
             let (w, h) = gpu.size();
@@ -218,13 +275,58 @@ impl App {
                 ),
                 _ => format!("– fps · {w}×{h} px"),
             };
-            let sim = sim_line(backend.as_ref(), &self.clock, self.overlay);
+            let mut sim = sim_line(backend.as_ref(), &self.clock, self.overlay, gpu.gpu_times);
+            if let Some(m) = &self.measurement {
+                sim += &format!(" · measuring {:.0} %", m.progress() * 100.0);
+            }
             platform::show_status(
                 &gpu.window,
                 &platform::Status { frame: &frame, sim: &sim, adapter: &gpu.adapter_line, limits: &gpu.limits_line },
             );
         }
-        gpu.window.request_redraw();
+        if done {
+            self.finish_measurement();
+            if self.halted {
+                return;
+            }
+        }
+        if let Some(gpu) = self.gpu.as_ref() {
+            gpu.window.request_redraw();
+        }
+    }
+
+    /// Build the `MEASURE` line, log / report it; halt when reporting.
+    fn finish_measurement(&mut self) {
+        let (Some(m), Some(gpu), Some(backend)) = (self.measurement.take(), self.gpu.as_ref(), self.backend.as_ref())
+        else {
+            return;
+        };
+        let (w, h) = gpu.size();
+        let s = backend.stats();
+        let world = backend.world();
+        let c = &self.camera;
+        let overlap = s.overlap.map_or("n/a".into(), |o| format!("{:.2}%", 100.0 * o.mean_fraction()));
+        let line = format!(
+            "MEASURE backend={} ants={} {} sim_t={:.1}s delivered={} overlap={overlap} [canvas {w}x{h} px] [view target=({:.1},{:.1}) distance={:.1} yaw={:.2} pitch={:.2} world_half={}] [{}] [{}]",
+            backend.name(),
+            world.capacity,
+            m.summary(),
+            s.steps as f64 * SIM_DT as f64,
+            s.delivered,
+            c.target.x,
+            c.target.z,
+            c.distance,
+            c.yaw,
+            c.pitch,
+            world.half,
+            gpu.adapter_line,
+            platform::user_agent(),
+        );
+        log::info!("{line}");
+        if platform::report(&line) {
+            self.halted = true;
+            platform::show_message(&format!("halted after reporting:\n{line}"));
+        }
     }
 
     /// Continuous camera motion from held keys.
@@ -331,9 +433,18 @@ impl App {
 }
 
 /// Status line of the simulation.
-fn sim_line(backend: &dyn SimBackend, clock: &SimClock, overlay: bool) -> String {
+fn sim_line(backend: &dyn SimBackend, clock: &SimClock, overlay: bool, gpu: Option<GpuTimes>) -> String {
     let s = backend.stats();
-    let step = backend.last_step_ms().map_or(String::new(), |ms| format!(" · step {ms:.2} ms"));
+    let mut step = backend.last_step_ms().map_or(String::new(), |ms| format!(" · step {ms:.2} ms"));
+    if let Some(g) = gpu {
+        if let Some(sim) = g.sim_ms {
+            step += &format!(" · gpu sim {sim:.2} ms");
+        }
+        step += &format!(" · gpu render {:.2} ms", g.render_ms);
+    }
+    if let Some(o) = s.overlap {
+        step += &format!(" · overlap {:.2} %", 100.0 * o.mean_fraction());
+    }
     let speed = if clock.paused {
         "paused".to_string()
     } else {
@@ -364,7 +475,7 @@ impl ApplicationHandler<UserEvent> for App {
         log::info!("{}", platform::user_agent());
         let vsync = platform::vsync();
         platform::spawn(async move {
-            let result = Gpu::new(window, vsync).await;
+            let result = Gpu::new(window, vsync).await.map(Box::new);
             let _ = proxy.send_event(UserEvent::GpuReady(result));
         });
     }
@@ -377,13 +488,18 @@ impl ApplicationHandler<UserEvent> for App {
                 let size = gpu.window.inner_size();
                 gpu.resize(size.width, size.height);
                 gpu.window.request_redraw();
-                self.gpu = Some(gpu);
+                self.gpu = Some(*gpu);
                 self.start_simulation()
             }
             UserEvent::GpuReady(Err(e)) => Err(e),
+            UserEvent::BackendReady(Ok(backend)) => {
+                self.backend_ready(backend);
+                Ok(())
+            }
+            UserEvent::BackendReady(Err(e)) => Err(e),
         };
         match result {
-            Ok(()) => self.reset_view(),
+            Ok(()) => {}
             Err(e) => {
                 platform::show_fatal(&e);
                 if platform::EXIT_ON_FATAL {

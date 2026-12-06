@@ -76,6 +76,16 @@ pub fn user_agent() -> String {
     format!("native {} {}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// Result line of a measurement: printed to stdout. With `--quit` the
+/// process exits afterwards (scripted runs). Returns whether to halt.
+pub fn report(text: &str) -> bool {
+    println!("{text}");
+    if query_param("quit").is_some() {
+        std::process::exit(0);
+    }
+    false
+}
+
 /// Browsers always vsync; natively `--vsync=0` presents uncapped (headroom checks).
 pub fn vsync() -> bool {
     query_param("vsync").is_none_or(|v| v != "0")
