@@ -6,7 +6,7 @@ Working rules for the Antology project (browser ant-colony sandbox). All develop
 
 Browser ant-colony observation sandbox: Rust → WebAssembly, rendering and compute through WebGPU (wgpu), static site on GitHub Pages. Simulation is 2D on the ground plane, rendering is 3D with instanced low-poly ants. No WebAssembly threads (Pages cannot send COOP/COEP); parallelism comes from compute shaders.
 
-The architecture was decided by a feasibility spike (repo `killkrt/antology-spike`, results copied to [`docs/spike/`](docs/spike/README.md)): **Option C — all simulation (behaviour, contacts, pheromones) in WGSL compute shaders; the CPU handles input, camera and UI only.** Do not reopen this without new measurements.
+The architecture was decided by a feasibility spike (repo `killkrt/antology_spike`, results copied to [`docs/spike/`](docs/spike/README.md)): **Option C — all simulation (behaviour, contacts, pheromones) in WGSL compute shaders; the CPU handles input, camera and UI only.** Do not reopen this without new measurements.
 
 The product itself (what the user sees and does, v1 scope) is defined in `docs/PRODUCT.md` (to be written in milestone P0, see `docs/PROGRESS.md`).
 
@@ -32,7 +32,7 @@ The product itself (what the user sees and does, v1 scope) is defined in `docs/P
 
 - **Every feature has its own branch** (e.g. `feature/<short-name>`). Never develop directly on the default branch.
 - Commit or push only when the user asks.
-- The repo is **public**: never commit credentials, local paths, machine or account details. The git author email is the only allowed personal detail.
+- The repo is **private for now and meant to become public** (GitHub Pages on a free account needs a public repo): treat it as public — never commit credentials, local paths, machine or account details. The git author email is the only allowed personal detail.
 
 ## Milestones and session continuity
 

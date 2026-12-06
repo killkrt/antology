@@ -1,6 +1,6 @@
 # Spike knowledge (read-only copy)
 
-Copied on 2026-12-06 from the feasibility spike repo `killkrt/antology-spike` (formerly `killkrt/antology`), commit `e6db9b2` on `main`. These files are a frozen snapshot: do not edit them here; record new findings in this project's own docs.
+Copied on 2026-12-06 from the feasibility spike repo `killkrt/antology_spike` (formerly `killkrt/antology`), commit `e6db9b2` on `main`. These files are a frozen snapshot: do not edit them here; record new findings in this project's own docs.
 
 File paths inside these documents (`crates/spike/...`, `crates/antsim/...`, `tools/...`, `docs/PROGRESS.md`) refer to the spike repo, not to this one. To reuse spike code, read it from the spike repo at that commit.
 

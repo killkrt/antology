@@ -37,11 +37,13 @@ First implementation milestone (expected, confirm in P0): workspace scaffold + P
 
 <!-- Newest first. Format: YYYY-MM-DD — decision — rationale -->
 
-- 2026-12-06 — Repo created with documents only (owner choice); spike code is ported milestone by milestone from `killkrt/antology-spike` @ `e6db9b2`.
-- 2026-12-06 — Public repo named `antology`; the spike repo was renamed to `antology-spike` (owner choice). Public so GitHub Pages works on a free account.
+- 2026-12-06 — Repo created with documents only (owner choice); spike code is ported milestone by milestone from `killkrt/antology_spike` @ `e6db9b2`.
+- 2026-12-06 — Repo named `antology`, **private for now** (owner choice; GitHub Pages on a free account needs it public — make it public before the first deploy). The spike repo was renamed to `antology_spike` (owner choice).
 - 2026-12-06 — Architecture: Option C (all GPU), from the spike recommendation.
 
 ## Open issues / blockers
+
+- Repo is private: GitHub Pages will not deploy until the owner makes it public (ask the owner before the first deploy milestone).
 
 - GitHub Pages for this repo: when the first workflow lands, set Pages source to "GitHub Actions" and allow `main` in the `github-pages` environment (spike `LESSONS.md` L2).
 
