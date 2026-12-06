@@ -9,7 +9,8 @@ Documents to read at the start of a session:
 
 ## Current state
 
-- **Current milestone:** M4 — GPU simulation: **done**, merged into `main` and pushed (deploys to Pages). Next milestone: M5.
+- **Current milestone:** M4 — GPU simulation: **done**, merged into `main` and pushed. Next milestone: M5.
+- **CI note (2026-12-06):** the Pages workflow had failed since the M2 commit (`antsim` test `groups_pass_through_each_other`: 385 of 400 ants through on Linux x86-64 vs the threshold 390; ~400 on macOS), so Pages stayed at M1 although M2 / M3 were recorded as deployed. Fixed on `fix/ci-counterflow` (threshold 370, reason in the test) and merged on the owner's request once CI was green. Check the CI result after every push (read-only API, see decisions log).
 - **Active branch:** none: `main` (the M4 branch `feature/m4-gpu-sim` is merged).
 - **Next step:** M5 in a NEW session on `feature/m5-ui-tools` from `main`: read `MILESTONES.md` § M5 and "M4 result" (backend seam unchanged; `SimStats.overlap`, GPU timer, `measure=S` path).
 
