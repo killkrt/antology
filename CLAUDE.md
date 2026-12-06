@@ -8,7 +8,7 @@ Browser ant-colony observation sandbox: Rust → WebAssembly, rendering and comp
 
 The architecture was decided by a feasibility spike (repo `killkrt/antology_spike`, results copied to [`docs/spike/`](docs/spike/README.md)): **Option C — all simulation (behaviour, contacts, pheromones) in WGSL compute shaders; the CPU handles input, camera and UI only.** Do not reopen this without new measurements.
 
-The product itself (what the user sees and does, v1 scope) is defined in `docs/PRODUCT.md` (to be written in milestone P0, see `docs/PROGRESS.md`).
+The product itself (what the user sees and does, v1 scope, targets) is defined in [`docs/PRODUCT.md`](docs/PRODUCT.md); the milestone plan with acceptance criteria is in [`docs/MILESTONES.md`](docs/MILESTONES.md). Supported platforms (owner decision): **Chrome is the only guaranteed desktop browser and the reference for all measurements**; iPhone / iPad (Safari) and Android (Chrome) are guaranteed on mobile; desktop Safari and Firefox are best effort. Spike measurements were taken in Safari / Firefox / native, not Chrome.
 
 ## Audience of documentation
 
@@ -48,7 +48,7 @@ The product itself (what the user sees and does, v1 scope) is defined in `docs/P
 - Ask the user before launching any on-screen app run, browser tab or screenshot; batch on-screen runs and ask once.
 - Before any timing / benchmark run, ask whether the machine is idle (the user often runs other agents); numbers taken without that confirmation are exploratory only.
 - Keep benchmark runs short unless the user agrees otherwise (the user does not want the machine blocked for long).
-- Browser tabs opened for measurements keep simulating: close Safari tabs by script, ask the user to close Firefox ones.
+- Browser tabs opened for measurements keep simulating: close Chrome and Safari tabs by script, ask the user to close Firefox ones.
 
 ## Commands (from the spike — re-establish as the code is built)
 
