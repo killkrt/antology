@@ -50,16 +50,18 @@ The product itself (what the user sees and does, v1 scope, targets) is defined i
 - Keep benchmark runs short unless the user agrees otherwise (the user does not want the machine blocked for long).
 - Browser tabs opened for measurements keep simulating: close Chrome and Safari tabs by script, ask the user to close Firefox ones.
 
-## Commands (from the spike — re-establish as the code is built)
+## Commands
 
-- Native run (Metal, fast iteration): `cargo run --release -p <crate> -- --ants=10000`
+Workspace: `crates/antology` (app: wgpu + winit, native and wasm32; platform split in `crates/antology/src/platform/`), `crates/antsim` (dependency-free CPU reference model).
+
+- Native run (Metal, fast iteration): `cargo run --release -p antology` (flags: `--ontop` keeps the window above others for scripted runs, `--vsync=0` uncapped present)
 - Lint both targets: `cargo clippy --all-targets` and `cargo clippy --target wasm32-unknown-unknown` (keep both warning-free)
+- Format: `cargo fmt` (`rustfmt.toml`: max width 120)
+- Unit tests (whole workspace, also run in CI): `cargo test --release`; simulation crate only: `cargo test --release -p antsim`
 - Web dev server: `trunk serve --release --port 8080` (localhost is a secure context, WebGPU works)
-- Web release build: `trunk build --release --public-url /<repo-name>/`
-- Deploy: push to `main`; a Pages workflow builds and deploys (spike: `.github/workflows/pages.yml`, uses `${{ github.event.repository.name }}` for the public URL). Feature branches only build.
-- Unit tests (simulation crate): `cargo test --release -p <sim-crate>`
-- Headless CPU-vs-GPU diff (spike `--gpubench`): positions after steps 1/2/10 and pheromone field sums; run it after every GPU kernel change.
-- Unattended browser benchmarks: `?report=PORT` + a local listener + a batch script (spike `tools/result_listener.py`, `tools/browser_batch.sh`).
+- Web release build: `trunk build --release --public-url /antology/`
+- CI / deploy: `.github/workflows/pages.yml` runs unit tests + Trunk release build on every push and PR; only `main` (push or manual dispatch) uploads and deploys to Pages. The public URL comes from `${{ github.event.repository.name }}`.
+- Not built yet (spike tools to port when needed): headless CPU-vs-GPU diff (spike `--gpubench`: positions after steps 1/2/10 and pheromone field sums; run it after every GPU kernel change, from M4); unattended browser benchmarks (`?report=PORT` + `tools/result_listener.py` + `tools/browser_batch.sh`, from M4).
 
 ## Conventions
 

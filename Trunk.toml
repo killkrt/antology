@@ -1,0 +1,6 @@
+# Trunk build config. Locally `trunk serve` uses "/". CI passes
+# `--public-url /<repo-name>/` because GitHub Pages project sites live under
+# that prefix (docs/spike/LESSONS.md L1).
+[build]
+target = "index.html"
+dist = "dist"

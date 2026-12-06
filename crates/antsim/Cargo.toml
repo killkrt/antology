@@ -1,0 +1,12 @@
+[package]
+name = "antsim"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# No dependencies on purpose (CLAUDE.md conventions): the CPU reference model
+# must build for native, wasm32-unknown-unknown (inside the app) and
+# wasm32-wasip1 (headless benchmarks), and is the reference for the GPU diff.
+[dependencies]

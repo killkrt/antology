@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/antology", "crates/antsim"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+publish = false
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.dev.package."*"]
+# Dependencies optimised even in debug so native iteration stays usable.
+opt-level = 2

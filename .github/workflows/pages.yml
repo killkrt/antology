@@ -1,0 +1,71 @@
+# Builds the app for wasm32 with Trunk and deploys it to GitHub Pages.
+# - Every push / PR: build only (catches wasm build breakage on feature branches).
+# - Push to main or manual dispatch on main: build + deploy.
+# Repo settings required once: Pages "Source: GitHub Actions", and `main`
+# allowed in the `github-pages` environment (docs/spike/LESSONS.md L2).
+name: pages
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TRUNK_VERSION: "0.22.2"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Trunk
+        run: |
+          curl -sSfL "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C /usr/local/bin trunk
+          trunk --version
+
+      - name: Unit tests (native)
+        run: cargo test --release
+
+      - name: Build (release, wasm32)
+        # Project Pages sites are served under /<repo-name>/.
+        run: trunk build --release --public-url "/${{ github.event.repository.name }}/"
+
+      - name: Report artefact sizes
+        run: |
+          ls -la dist
+          for f in dist/*.wasm; do echo "$f raw=$(stat -c%s "$f") gzip=$(gzip -9 -c "$f" | wc -c)"; done
+
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

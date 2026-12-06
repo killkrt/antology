@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Antology</title>
+  <link data-trunk rel="rust" href="crates/antology" data-bin="antology" data-wasm-opt="z" />
+  <style>
+    html, body { margin: 0; height: 100%; background: #0f120d; overflow: hidden; }
+    #app { display: block; width: 100vw; height: 100vh; touch-action: none; }
+
+    /* Status line: loading message, then fps / adapter / limits (M1 placeholder UI). */
+    #status {
+      position: fixed; top: 8px; left: 8px; margin: 0; padding: 6px 10px;
+      font: 12px/1.4 ui-monospace, Menlo, monospace; color: #d8e0d0;
+      background: rgba(0, 0, 0, 0.6); border-radius: 6px; pointer-events: none;
+      white-space: pre-wrap; max-width: calc(100vw - 40px); z-index: 10;
+    }
+    #status[hidden] { display: none; }
+
+    /* Friendly "no WebGPU" message (PRODUCT.md §2). Final wording in M15. */
+    #nogpu {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      padding: 24px; box-sizing: border-box; z-index: 20; background: #0f120d;
+      font: 16px/1.5 -apple-system, system-ui, sans-serif; color: #dfe6d8;
+    }
+    #nogpu[hidden] { display: none; }
+    #nogpu .card { max-width: 520px; }
+    #nogpu h1 { margin: 0 0 12px; font-size: 24px; font-weight: 600; color: #f0f5ea; }
+    #nogpu p { margin: 0 0 12px; }
+    #nogpu .detail { font: 12px/1.4 ui-monospace, Menlo, monospace; color: #8a957f; white-space: pre-wrap; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <canvas id="app"></canvas>
+  <pre id="status">loading…</pre>
+
+  <div id="nogpu" hidden>
+    <div class="card">
+      <h1>Your browser does not support WebGPU</h1>
+      <p>Antology simulates thousands of ants on your graphics card and needs WebGPU to run.</p>
+      <p>Open this page in a recent version of <strong>Chrome</strong> on a computer or an Android device,
+        or in <strong>Safari</strong> on an iPhone or iPad. If you already use one of these, make sure the
+        browser and the operating system are up to date and that hardware acceleration is enabled.</p>
+      <p class="detail" id="nogpu-detail"></p>
+    </div>
+  </div>
+
+  <script>
+    // Check WebGPU before the WASM module loads; the module also checks and
+    // does not start without it (platform::webgpu_available).
+    if (!("gpu" in navigator)) {
+      document.getElementById("status").hidden = true;
+      document.getElementById("nogpu-detail").textContent = "navigator.gpu is missing · " + navigator.userAgent;
+      document.getElementById("nogpu").hidden = false;
+    }
+  </script>
+</body>
+</html>

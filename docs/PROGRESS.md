@@ -9,9 +9,11 @@ Documents to read at the start of a session:
 
 ## Current state
 
-- **Current milestone:** M1 — scaffold and deploy (not started). P0 is done.
-- **Active branch:** none (`feature/p0-product` is merged into `main`; not pushed).
-- **Next step:** start M1 in a NEW session on branch `feature/m1-scaffold` (see `MILESTONES.md` § M1). At the start of M1 ask the owner for the three repository actions listed under "Open issues".
+- **Current milestone:** M1 — scaffold and deploy (in progress).
+- **Active branch:** `feature/m1-scaffold`.
+- **Done in M1:** workspace (`crates/antology` app, `crates/antsim` placeholder), platform module, ground plane + orbit camera + status line, `index.html` with the "no WebGPU" message, `Trunk.toml`, Pages workflow; native build, wasm release build (`trunk build`), unit tests and both clippy targets clean.
+- **Checks done (2026-12-06, owner-approved, not timed):** native run (Metal, Apple M4) 60 fps; Chrome 158.0.8127.108 at `localhost:8080` 60 fps; Safari 27.2 smoke check 60 fps; headless Chrome 158: frame renders with the same colours as native; "no WebGPU" message shown both when `navigator.gpu` is missing (insecure origin via `--host-resolver-rules`) and when no adapter is available (`--disable-gpu --disable-software-rasterizer`). Limits seen: Chrome storage binding 4095 MiB, 10 storage buffers/stage; Safari 2047 MiB, 44/stage; native 4095 MiB, 29/stage.
+- **Next step (M1 remainder):** push the branch and confirm the CI build (owner approved the push); owner makes the repo public and sets the Pages settings before merging; after the merge, confirm the Pages URL in Chrome (owner or agent, ask first), then mark M1 done.
 
 ## Milestones
 
@@ -20,7 +22,7 @@ Scope and acceptance criteria: [`MILESTONES.md`](MILESTONES.md).
 | # | Milestone | Status | Branch | Notes |
 |---|-----------|--------|--------|-------|
 | P0 | Product definition | done | `feature/p0-product` | `PRODUCT.md`, `MILESTONES.md` written from the owner interview |
-| M1 | Scaffold and deploy | todo | `feature/m1-scaffold` | Needs the repo public + Pages settings (owner) |
+| M1 | Scaffold and deploy | in-progress | `feature/m1-scaffold` | Needs the repo public + Pages settings (owner, before the merge) |
 | M2 | Simulation reference model (CPU) | todo | `feature/m2-sim-reference` | Solves the crowd-compression risk |
 | M3 | Rendering and first colony | todo | `feature/m3-render` | First release that shows ants |
 | M4 | GPU simulation | todo | `feature/m4-gpu-sim` | First Chrome performance measurement |
@@ -42,6 +44,9 @@ Status values: `todo`, `in-progress`, `blocked`, `done`.
 
 <!-- Newest first. Format: YYYY-MM-DD — decision — rationale -->
 
+- 2026-12-06 — M1 owner answers: the owner makes the repo public and sets Pages source "GitHub Actions" + `main` in the `github-pages` environment **before merging M1** (the repo stays private while the branch is built); the agent may push `feature/m1-scaffold` to verify the CI build.
+- 2026-12-06 — M1 agent decisions: crates `antology` (app, bin) and `antsim` (sim, lib; the app does not depend on it until M3). Versions re-checked: wgpu 31.0.1, winit 0.30.13 (0.31 still beta), glam 0.34.3, pollster 1.0 (was 0.4), Trunk 0.22.2; Actions bumped to `checkout@v7`, `upload-pages-artifact@v5`, `deploy-pages@v5`. CI also runs `cargo test --release`. Surface rendered through its sRGB view (`view_formats`), because browser canvas formats are never sRGB (colours now match native). Shader modules are created inside an error scope + `get_compilation_info`, errors mapped to `common.wgsl:N` / `<module>.wgsl:N` (`shader.rs`). Camera framing fits the four world corners for the actual aspect ratio (the spike framing cropped the near corner). `rustfmt.toml` max width 120. License: MIT (owner choice, `LICENSE`, `license = "MIT"` in the workspace).
+
 - 2026-12-06 — P0 agent decisions (not asked to the owner; details in `PRODUCT.md` §10): authored scenario state on the CPU, simulated state on the GPU (T1); HTML / CSS overlay UI driven from Rust, no JS framework (T8); IndexedDB for scenarios (T9); synthesised Web Audio (T10); population fixed per colony and set by slider; finite food with optional auto-refill; behaviour parameters global for all colonies; time speeds pause / 1× / 2× / 4× / 8×; world size chosen per scenario; performance / LOD milestone (M12) placed before mobile (M13) because mobile tiers depend on it.
 - 2026-12-06 — P0 interview round 5 (owner answers): **no undo in v1** — only "restore last saved scenario" and presets.
 - 2026-12-06 — P0 interview round 4 (owner answers): **desktop: only Chrome is guaranteed** and it is the reference browser for measurements (the owner first typed "chrome", then confirmed "only Chrome guaranteed on desktop" over the recommended "Chrome + Safari"); Safari macOS and Firefox are best effort. Mobile guaranteed on **iPhone / iPad and Android**. UI language: English only. Priority after the first online version: sandbox tools first, then relief, more colonies, saving, mobile, audio. Max **4 colonies**. Phones get the essential tools (camera, time, food, rocks, follow, load scenarios); terrain sculpting, colony management and parameters only on tablet / desktop. This supersedes the spike's "Chrome removed from the matrix" (`spike/DECISIONS.md` D32).
@@ -54,7 +59,7 @@ Status values: `todo`, `in-progress`, `blocked`, `done`.
 
 ## Open issues / blockers
 
-- **M1 needs three owner actions** (ask at the start of M1): make the repo public (Pages on a free account will not deploy otherwise); set Pages source to "GitHub Actions"; allow `main` in the `github-pages` environment (spike `LESSONS.md` L2).
+- **M1 needs three owner actions before the merge** (owner agreed): make the repo public (Pages on a free account will not deploy otherwise); set Pages source to "GitHub Actions"; allow `main` in the `github-pages` environment (spike `LESSONS.md` L2). `gh` is not authenticated on the agent machine: the agent cannot change or verify repo settings.
 - **Chrome performance is unmeasured.** The spike measured Safari, Firefox and native; Chrome was only checked with a trivial frame. First real Chrome numbers come in M4; if Chrome misses 10k at 60 fps there, stop and report before continuing.
 - **The scope chosen by the owner is much larger than the spike brief** (full sandbox, sculptable relief, up to 4 colonies, mobile, audio, persistence): 15 implementation milestones. Any milestone that does not fit one session must be split (rule in `MILESTONES.md`).
 - **Mobile is entirely unmeasured** (performance and touch). The ant caps in `PRODUCT.md` §2 are placeholders until M13. Which real devices the owner has is not recorded: ask at the start of M13.
@@ -63,6 +68,8 @@ Status values: `todo`, `in-progress`, `blocked`, `done`.
 ## Session log
 
 <!-- Newest first. Format: YYYY-MM-DD — milestone — what changed, where it stopped, next step -->
+
+- 2026-12-06 — M1 — scaffold written on `feature/m1-scaffold`; builds and lints clean on both targets; native, Chrome and Safari checks pass; "no WebGPU" message verified in headless Chrome. Next: push + CI, owner repo actions, merge, Pages check.
 
 - 2026-12-06 — P0 — done on `feature/p0-product` (committed and merged into `main` on the owner's request; not pushed): owner interviewed in five rounds; wrote `docs/PRODUCT.md` and `docs/MILESTONES.md`; filled the milestone table; updated `CLAUDE.md` (product pointer, reference browser) and `README.md`. Next: M1 in a new session.
 - 2026-12-06 — setup — repo created (CLAUDE.md, README, PROGRESS, spike docs snapshot). Next: P0 in a new session.
