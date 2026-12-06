@@ -57,7 +57,9 @@ Workspace: `crates/antology` (app: wgpu + winit, native and wasm32; platform spl
 - Native run (Metal, fast iteration): `cargo run --release -p antology` (flags: `--ontop` keeps the window above others for scripted runs, `--vsync=0` uncapped present)
 - Lint both targets: `cargo clippy --all-targets` and `cargo clippy --target wasm32-unknown-unknown` (keep both warning-free)
 - Format: `cargo fmt` (`rustfmt.toml`: max width 120)
-- Unit tests (whole workspace, also run in CI): `cargo test --release`; simulation crate only: `cargo test --release -p antsim`
+- Unit tests (whole workspace, also run in CI): `cargo test --release`; simulation crate only: `cargo test --release -p antsim` (simulation tests are ignored in debug builds: always pass `--release`). Heavy M2 crowd test (10k ants, 60 s, about a minute): `cargo test --release -p antsim --test m2 -- --ignored --nocapture`
+- Headless simulation benchmark (step time per stage, overlap, deliveries; options in the file header): `cargo run --release -p antsim --bin simbench -- --ants=1000,10000,50000 --scenario=default --seconds=5 --warmup=30` (`--scenario=crush` = crowd stress, `--every=S` traces, `--where=1` shows where blocked ants are). Same under V8: `cargo build --release -p antsim --bin simbench --target wasm32-wasip1 && node tools/run_wasi.mjs target/wasm32-wasip1/release/simbench.wasm --ants=...`
+- Headless picture of the simulation (PPM; convert with `sips -s format png in.ppm --out out.png`, write to a scratch directory, never into the repo): `cargo run --release -p antsim --example snapshot -- --ants=10000 --at=60 --out=<prefix> [--view=cx,cy,half --px=900 --deep]`
 - Web dev server: `trunk serve --release --port 8080` (localhost is a secure context, WebGPU works)
 - Web release build: `trunk build --release --public-url /antology/`
 - CI / deploy: `.github/workflows/pages.yml` runs unit tests + Trunk release build on every push and PR; only `main` (push or manual dispatch) uploads and deploys to Pages. The public URL comes from `${{ github.event.repository.name }}`.
@@ -87,6 +89,8 @@ Workspace: `crates/antology` (app: wgpu + winit, native and wasm32; platform spl
 - WGSL: `target` is a reserved word; wgpu's default error handler hides shader errors — use an error scope + `get_compilation_info` natively. `override` constants work in Safari, Firefox and natively.
 - Keep each pipeline layout at ≤ 8 storage buffers per stage (WebGPU default limit). Placeholder buffers bound to `array<T>` must hold at least one `T`.
 - GPU float accumulation from many threads: fixed-point `atomicAdd` on `u32` beats additive-blend rasterisation.
-- Averaged Jacobi PBD lets a crowd that keeps pushing compress to ~20 % overlap (50k+ dense fails 60 fps): the real project needs a stronger solver or behaviour that stops pushing when blocked.
+- Averaged Jacobi PBD lets a crowd that keeps pushing compress to ~20 % overlap. Solved in M2 (`crates/antsim/src/sim.rs` module docs): velocity = the displacement the solver allowed, blended 4 % per step towards the wanted velocity (Weiss et al. 2017), so a blocked ant barely pushes (crowd of 10k: 4 % overlap, stable). Do not reintroduce "position += heading * speed".
+- Strict collisions + point-like targets gridlock at 10k (nest rim and food piles become packed rings; anticipatory avoidance does nothing for ants that stand still). The M2 traffic rules fix it (ants go inside the nest and come out where the rim is free, blocked searchers give up, searchers held against the nest go back in): keep them when porting to WGSL. "Keep right while blocked" was tried and makes carriers orbit the nest.
+- An ant that appears somewhere (spawn, nest exit) must get its "current position" for the solver at the new place, or the velocity-from-displacement step turns the jump into a velocity.
 - With the simulation on the GPU, rendering dominates at high counts (Safari 50k: render ~11 ms vs sim ~1.4 ms): plan ant LOD / cheaper rendering before scaling further.
 - In zsh, unquoted `$var` with several flags is passed as one argument; use `${=var}` in benchmark loops.

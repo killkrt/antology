@@ -54,6 +54,7 @@ Scope (dependency-free crate, no wgpu / winit):
 - World (bounded square), ants, one nest, food piles (finite, depleting, optional auto-refill), two pheromone channels per colony with evaporation and diffusion, three-point sensing, searching / carrying states (PRODUCT §3–§4).
 - Parallel-update design: read previous state, write new state; double-buffered deposits.
 - Uniform grid by exact counting sort; non-overlap contact solver. **Solve the crowd-compression risk here**: blocked ants stop pushing (and / or a stronger solver) — see `spike/LESSONS.md` L14 and `spike/RESULTS.md` Q3 findings.
+  - Reference reading for the solver: Weiss, Litteneker, Jiang, Terzopoulos, *Position-Based Multi-Agent Dynamics for Real-Time Crowd Simulation*, MIG 2017 — https://arxiv.org/abs/1802.02673. Same PBD family as the spike; relevant ideas: short- and long-range collision constraints, friction contact borrowed from granular materials (counters crowd compression), and an anticipatory constraint for future collisions. Claims interactive rates for hundreds of thousands of agents.
 - Data layout ready for later milestones (T6, T7): colony id per ant, `colony × 2` pheromone channels, a population mechanism that allows per-colony changes, world size independent of ant count.
 - Behaviour parameters as one struct (the F11 list) with tuned defaults.
 - Headless benchmark binary (step time per stage, overlap statistics) for native and V8 / WASI.
@@ -69,6 +70,7 @@ Scope:
 - Instanced low-poly ant with procedural legs (port `ants.wgsl`, `common.wgsl`, mesh idea from the spike), colony colour, carried pellet.
 - Flat ground, nest and food pile visuals, optional pheromone overlay (keyboard toggle for now).
 - Orbit / pan / zoom camera with mouse and keyboard (F1 desktop part).
+- From M2 (`antsim`): draw only ants with `Ant::on_surface()` (ants inside the nest are hidden); draw the nest with `Sim::nest(colony)` (radius grows with the population); `Ant::heading` is the wanted direction, `Ant::vel` the actual motion (orient the body along `vel` when it moves, `heading` when it stands).
 - A simulation backend seam; the M2 model drives the scene on the CPU (debug backend, kept afterwards as `backend=cpu`). Default ant count low enough for the CPU backend to hold 60 fps.
 - Shared WGSL structs with `#[repr(C)]` mirrors and size asserts.
 

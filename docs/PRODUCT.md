@@ -51,6 +51,7 @@ Foraging only, done well **[owner]**. No life cycle, queen, castes, fighting, pr
 - Ants never overlap (contact solver), avoid rocks and impassable slopes, and stay inside the world.
 - **Population is fixed per colony and set by the user** (slider per colony); "adding / removing ants" means changing it. New ants appear at the nest; removed ants disappear.
 - Behaviour must not make crowds compress (spike risk 2): an ant that is blocked stops pushing. The nest entrance and food piles are the dense spots that must look right.
+- Traffic rules (M2, owner-approved 2026-12-06; they keep strict collisions and stop gridlock at 10k ants): an ant that delivers **goes inside the nest** (it is not on the surface: not drawn, no contacts) and walks out again after 1–3 s where the nest rim is free; a searching ant blocked for more than 1 s **turns back** and walks away for a few seconds; a searching ant held against its own nest goes back inside. The nest radius **grows with the colony population** (`max(authored, 0.1 * sqrt(population))`). Loaded ants are heavier: unloaded ants make way. Ants anticipate collisions and side-step (Weiss et al. 2017, as in Pezzza's video).
 - Quality bar: within about one minute of simulated time on the default scenario, clear trails form between the nest and the food piles, and trails re-route when the user blocks them with a rock or a ridge.
 
 ## 5. What the user can do

@@ -1,3 +1,6 @@
 /target
 /dist
 .DS_Store
+
+# Third-party video transcript (copyrighted, local reference only)
+docs/PEZZZA Transcipt.md

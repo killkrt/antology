@@ -10,3 +10,7 @@ license.workspace = true
 # must build for native, wasm32-unknown-unknown (inside the app) and
 # wasm32-wasip1 (headless benchmarks), and is the reference for the GPU diff.
 [dependencies]
+
+[[bin]]
+name = "simbench"
+path = "src/bin/simbench.rs"
