@@ -10,8 +10,8 @@ Documents to read at the start of a session:
 ## Current state
 
 - **Current milestone:** M1 — scaffold and deploy (not started). P0 is done.
-- **Active branch:** `feature/p0-product` (P0 documents, **not committed yet** — the owner has not asked for a commit).
-- **Next step:** start M1 in a NEW session on branch `feature/m1-scaffold` (see `MILESTONES.md` § M1). Before that, the owner should commit / merge the P0 documents. At the start of M1 ask the owner for the three repository actions listed under "Open issues".
+- **Active branch:** none (`feature/p0-product` is merged into `main`; not pushed).
+- **Next step:** start M1 in a NEW session on branch `feature/m1-scaffold` (see `MILESTONES.md` § M1). At the start of M1 ask the owner for the three repository actions listed under "Open issues".
 
 ## Milestones
 
@@ -64,5 +64,5 @@ Status values: `todo`, `in-progress`, `blocked`, `done`.
 
 <!-- Newest first. Format: YYYY-MM-DD — milestone — what changed, where it stopped, next step -->
 
-- 2026-12-06 — P0 — done on `feature/p0-product` (uncommitted): owner interviewed in five rounds; wrote `docs/PRODUCT.md` and `docs/MILESTONES.md`; filled the milestone table; updated `CLAUDE.md` (product pointer, reference browser) and `README.md`. Next: M1 in a new session.
+- 2026-12-06 — P0 — done on `feature/p0-product` (committed and merged into `main` on the owner's request; not pushed): owner interviewed in five rounds; wrote `docs/PRODUCT.md` and `docs/MILESTONES.md`; filled the milestone table; updated `CLAUDE.md` (product pointer, reference browser) and `README.md`. Next: M1 in a new session.
 - 2026-12-06 — setup — repo created (CLAUDE.md, README, PROGRESS, spike docs snapshot). Next: P0 in a new session.
