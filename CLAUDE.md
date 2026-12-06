@@ -1,0 +1,90 @@
+# CLAUDE.md
+
+Working rules for the Antology project (browser ant-colony sandbox). All development is done by Claude (Opus / Fable). These rules are binding for every session.
+
+## Project
+
+Browser ant-colony observation sandbox: Rust → WebAssembly, rendering and compute through WebGPU (wgpu), static site on GitHub Pages. Simulation is 2D on the ground plane, rendering is 3D with instanced low-poly ants. No WebAssembly threads (Pages cannot send COOP/COEP); parallelism comes from compute shaders.
+
+The architecture was decided by a feasibility spike (repo `killkrt/antology-spike`, results copied to [`docs/spike/`](docs/spike/README.md)): **Option C — all simulation (behaviour, contacts, pheromones) in WGSL compute shaders; the CPU handles input, camera and UI only.** Do not reopen this without new measurements.
+
+The product itself (what the user sees and does, v1 scope) is defined in `docs/PRODUCT.md` (to be written in milestone P0, see `docs/PROGRESS.md`).
+
+## Audience of documentation
+
+- All documentation (docs, specs, plans, progress files, code comments, commit messages) is written **in English**.
+- Docs are written **for Claude agents (Opus / Fable)**, not for humans: be precise, explicit, and self-contained. State decisions, constraints, file paths, acceptance criteria, and open points so that a fresh session with no prior context can continue the work.
+
+## Communicating with the user
+
+- Always communicate with the user **in Italian**.
+- **Do not summarize completed work.** Only report important points (blockers, deviations from the plan, risks, decisions that need validation).
+- If there are questions, **ask them** — do not leave them open at the end of a message unless the user explicitly asks for that.
+
+## Asking questions
+
+- Every question must be asked **interactively** (use the `AskUserQuestion` tool).
+- Always provide a **suggested answer**: put it first and mark it "(Recommended)".
+- For **every option**, state its **pros and cons** in the option description.
+- **Avoid overly technical questions.** Decide technical details yourself using sensible defaults; ask the user only about product, scope, priorities, and trade-offs they can meaningfully judge. When a technical choice has user-visible consequences, frame the question in terms of those consequences.
+
+## Git workflow
+
+- **Every feature has its own branch** (e.g. `feature/<short-name>`). Never develop directly on the default branch.
+- Commit or push only when the user asks.
+- The repo is **public**: never commit credentials, local paths, machine or account details. The git author email is the only allowed personal detail.
+
+## Milestones and session continuity
+
+- **Each milestone is executed in a single, dedicated session** to keep context small.
+- Progress is tracked in [`docs/PROGRESS.md`](docs/PROGRESS.md) so work can resume in a new session.
+- **At the start of every session:** read `docs/PROGRESS.md` (and the docs it references) before doing anything else, and identify the current milestone and next step.
+- **During the session:** update `docs/PROGRESS.md` as tasks are completed, decisions are made, or blockers appear — do not wait until the end.
+- **At the end of a milestone:** mark it done, record the branch name, key decisions, known issues, and the concrete next step for the following session.
+- Do not start the next milestone in the same session; stop and let the user open a new session.
+
+## Measurements and on-screen runs
+
+- Ask the user before launching any on-screen app run, browser tab or screenshot; batch on-screen runs and ask once.
+- Before any timing / benchmark run, ask whether the machine is idle (the user often runs other agents); numbers taken without that confirmation are exploratory only.
+- Keep benchmark runs short unless the user agrees otherwise (the user does not want the machine blocked for long).
+- Browser tabs opened for measurements keep simulating: close Safari tabs by script, ask the user to close Firefox ones.
+
+## Commands (from the spike — re-establish as the code is built)
+
+- Native run (Metal, fast iteration): `cargo run --release -p <crate> -- --ants=10000`
+- Lint both targets: `cargo clippy --all-targets` and `cargo clippy --target wasm32-unknown-unknown` (keep both warning-free)
+- Web dev server: `trunk serve --release --port 8080` (localhost is a secure context, WebGPU works)
+- Web release build: `trunk build --release --public-url /<repo-name>/`
+- Deploy: push to `main`; a Pages workflow builds and deploys (spike: `.github/workflows/pages.yml`, uses `${{ github.event.repository.name }}` for the public URL). Feature branches only build.
+- Unit tests (simulation crate): `cargo test --release -p <sim-crate>`
+- Headless CPU-vs-GPU diff (spike `--gpubench`): positions after steps 1/2/10 and pheromone field sums; run it after every GPU kernel change.
+- Unattended browser benchmarks: `?report=PORT` + a local listener + a batch script (spike `tools/result_listener.py`, `tools/browser_batch.sh`).
+
+## Conventions
+
+- Toolchain: Rust stable, edition 2024, resolver 3. wgpu with `default-features = false` and only `std, metal, wgsl, webgpu` (no silent WebGL fallback).
+- All platform differences (clock, async spawn, canvas/window, parameters, status output) live in one platform module; everything else is shared.
+- Keep a Rust CPU reference model of every simulation rule in a dependency-free crate (no wgpu / winit): unit tests, headless benchmarks, and the reference for the GPU diff. Write behaviour in Rust first, port to WGSL second.
+- Design the simulation for parallel updates (read previous state, write new state; double-buffered pheromone deposits). Sequential in-place updates cannot be reproduced on the GPU.
+- Nothing on the CPU may need this frame's GPU results: GPU → CPU readback in browsers takes 12–18 ms. Never block on readback in the frame loop; use `map_async` with a buffer pool.
+- WGSL shared structs live in shared WGSL files prepended at build time (or a composer such as `naga_oil`); keep the Rust `#[repr(C)]` mirrors in sync and assert their sizes.
+- One fixed simulation step per frame (dt = 1/60 s) keeps PBD behaviour reproducible across frame rates; time acceleration = several steps per frame.
+
+## Known pitfalls (from the spike, details in `docs/spike/LESSONS.md`)
+
+- GitHub Pages project sites live under `/<repo-name>/`: build with `--public-url` or assets 404. New repo: set Pages source to "GitHub Actions" and allow `main` in the `github-pages` environment.
+- Headless Firefox (macOS) has no WebGPU; browser checks are manual or via the report beacon.
+- glam ≥ 0.34: camera matrices are in `glam::camera::{rh,lh}::{view,proj}`; use `proj::directx::perspective` for WebGPU (depth [0, 1]).
+- wgpu 31: vertex buffer layouts and bind group layouts are passed as `Option`s; `TextureDescriptor` needs `texture_binding_view_dimension`.
+- Judge "holds 60 fps" by mean frame interval and dropped-frame fraction (> 25 ms), not p95 (scheduling jitter). Browsers coarsen `performance.now()` to ~1 ms: use GPU timestamp queries for sub-ms costs.
+- GPU timestamp durations are inflated when the GPU is lightly loaded (Apple DVFS); time GPU work headless with back-to-back submissions; never use an empty pass as a timing baseline.
+- Browser adapter strings are not identifying: log browser name/version with every benchmark result.
+- A native window launched from a script can open behind other windows and is then paced differently: use an always-on-top flag for scripted runs.
+- GPU uniform grid: use an exact counting sort (atomic count + prefix sum + scatter); fixed-capacity bins overflow in dense crowds.
+- WGSL: `target` is a reserved word; wgpu's default error handler hides shader errors — use an error scope + `get_compilation_info` natively. `override` constants work in Safari, Firefox and natively.
+- Keep each pipeline layout at ≤ 8 storage buffers per stage (WebGPU default limit). Placeholder buffers bound to `array<T>` must hold at least one `T`.
+- GPU float accumulation from many threads: fixed-point `atomicAdd` on `u32` beats additive-blend rasterisation.
+- Averaged Jacobi PBD lets a crowd that keeps pushing compress to ~20 % overlap (50k+ dense fails 60 fps): the real project needs a stronger solver or behaviour that stops pushing when blocked.
+- With the simulation on the GPU, rendering dominates at high counts (Safari 50k: render ~11 ms vs sim ~1.4 ms): plan ant LOD / cheaper rendering before scaling further.
+- In zsh, unquoted `$var` with several flags is passed as one argument; use `${=var}` in benchmark loops.
