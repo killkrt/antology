@@ -76,6 +76,23 @@ impl OrbitCamera {
         self.target += (-right * dx + forward * dy) * world_per_px;
     }
 
+    /// Keyboard / continuous pan: `right` and `forward` in fractions of the
+    /// camera distance (screen-aligned on the ground plane).
+    pub fn move_by(&mut self, right: f32, forward: f32) {
+        let f = Vec3::new(-self.yaw.cos(), 0.0, -self.yaw.sin());
+        let r = f.cross(Vec3::Y);
+        self.target += (r * right + f * forward) * self.distance;
+    }
+
+    /// Keep the target over the world (with a margin) so the scene cannot be
+    /// lost off-screen.
+    pub fn clamp_target(&mut self, half_world: f32) {
+        let lim = half_world * 1.1;
+        self.target.x = self.target.x.clamp(-lim, lim);
+        self.target.z = self.target.z.clamp(-lim, lim);
+        self.target.y = 0.0;
+    }
+
     /// Positive `steps` zooms in.
     pub fn zoom(&mut self, steps: f32) {
         self.zoom_by((steps * 0.15).exp());

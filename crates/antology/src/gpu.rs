@@ -1,31 +1,16 @@
-//! WebGPU device, surface, pipelines and per-frame encoding.
+//! WebGPU device, surface, render targets and per-frame submission (the
+//! scene itself is encoded by `render::Renderer`).
 //!
-//! M1: one render pass that clears the frame and draws the ground plane.
 //! Colour: the surface is configured with the platform's preferred format and
 //! rendered through its sRGB view, so colours match between browsers (canvas
 //! formats are never sRGB) and native Metal.
 
 use std::sync::Arc;
 
-use bytemuck::{Pod, Zeroable};
 use winit::window::Window;
 
-use crate::shader;
-
-pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const CLEAR: wgpu::Color = wgpu::Color { r: 0.06, g: 0.07, b: 0.05, a: 1.0 };
-
-/// Mirrors `Globals` in `shaders/common.wgsl`.
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub struct Globals {
-    pub view_proj: [[f32; 4]; 4],
-    pub light_dir: [f32; 4],
-    /// x: time s, y: half world size, z: ground grid spacing, w: unused.
-    pub world: [f32; 4],
-}
-
-const _: () = assert!(size_of::<Globals>() == 96, "keep Globals in sync with common.wgsl");
+use crate::backend::{GpuCtx, SimBackend};
+use crate::render::{Globals, Renderer, Targets};
 
 pub struct Gpu {
     pub window: Arc<Window>,
@@ -35,10 +20,8 @@ pub struct Gpu {
     config: wgpu::SurfaceConfiguration,
     /// Format of the view the passes render into (sRGB variant of `config.format`).
     view_format: wgpu::TextureFormat,
-    depth_view: wgpu::TextureView,
-    ground_pipeline: wgpu::RenderPipeline,
-    globals_buf: wgpu::Buffer,
-    globals_bg: wgpu::BindGroup,
+    targets: Targets,
+    renderer: Renderer,
     /// Adapter summary for the status line.
     pub adapter_line: String,
     /// Selected device limits for the status line.
@@ -114,82 +97,11 @@ impl Gpu {
             view_format
         );
         surface.configure(&device, &config);
-        let depth_view = create_depth(&device, &config);
 
-        let ground_sm = shader::create_module(&device, "ground", include_str!("shaders/ground.wgsl")).await?;
+        let targets = Targets::new(&device, config.width, config.height, view_format);
+        let renderer = Renderer::new(&device, view_format).await?;
 
-        let globals_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("globals bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(size_of::<Globals>() as u64),
-                },
-                count: None,
-            }],
-        });
-        let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("globals"),
-            size: size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let globals_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals bg"),
-            layout: &globals_bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals_buf.as_entire_binding() }],
-        });
-
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ground layout"),
-            bind_group_layouts: &[Some(&globals_bgl)],
-            immediate_size: 0,
-        });
-        let ground_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ground pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &ground_sm,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &ground_sm,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(view_format.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        Ok(Self {
-            window,
-            surface,
-            device,
-            queue,
-            config,
-            view_format,
-            depth_view,
-            ground_pipeline,
-            globals_buf,
-            globals_bg,
-            adapter_line,
-            limits_line,
-        })
+        Ok(Self { window, surface, device, queue, config, view_format, targets, renderer, adapter_line, limits_line })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -201,11 +113,20 @@ impl Gpu {
         self.config.width = w;
         self.config.height = h;
         self.surface.configure(&self.device, &self.config);
-        self.depth_view = create_depth(&self.device, &self.config);
+        self.targets = Targets::new(&self.device, w, h, self.view_format);
     }
 
     pub fn size(&self) -> (u32, u32) {
         (self.config.width, self.config.height)
+    }
+
+    pub fn ctx(&self) -> GpuCtx<'_> {
+        GpuCtx { device: &self.device, queue: &self.queue }
+    }
+
+    /// Bind a simulation backend's buffers for rendering.
+    pub fn attach(&mut self, backend: &dyn SimBackend) {
+        self.renderer.attach(&self.device, backend.buffers(), &backend.world());
     }
 
     pub fn aspect(&self) -> f32 {
@@ -227,34 +148,11 @@ impl Gpu {
                 return false;
             }
         };
-        self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(globals));
-
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor { format: Some(self.view_format), ..Default::default() });
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("main pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(CLEAR), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.ground_pipeline);
-            pass.set_bind_group(0, &self.globals_bg, &[]);
-            pass.draw(0..6, 0..1);
-        }
+        self.renderer.encode(&self.queue, &mut encoder, &self.targets, &view, globals);
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
         self.queue.present(frame);
@@ -282,20 +180,4 @@ fn limits_summary(l: &wgpu::Limits) -> String {
         l.max_compute_invocations_per_workgroup,
         l.max_texture_dimension_2d,
     )
-}
-
-fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("depth"),
-            size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default())
 }

@@ -50,12 +50,19 @@ pub fn window_attributes() -> WindowAttributes {
     WindowAttributes::default().with_canvas(Some(canvas))
 }
 
-/// `?name=value` or bare `?name` in the page URL. No web-side parameter
-/// exists yet in M1 (benchmark parameters arrive with M4).
-#[allow(dead_code)]
+/// `?name=value` or bare `?name` in the page URL.
 pub fn query_param(name: &str) -> Option<String> {
     let search = web_sys::window()?.location().search().ok()?;
     super::find_param(search.trim_start_matches('?').split('&'), name)
+}
+
+/// Called once after the window exists: give the canvas keyboard focus so
+/// keys work without a first click.
+pub fn window_created(window: &Window) {
+    use winit::platform::web::WindowExtWebSys;
+    if let Some(canvas) = window.canvas() {
+        let _ = canvas.focus();
+    }
 }
 
 /// Loading / progress message in the status overlay.
@@ -82,7 +89,7 @@ pub fn show_fatal(detail: &str) {
 
 /// Status overlay: frame line, adapter, limits.
 pub fn show_status(_window: &Window, status: &Status) {
-    show_message(&format!("{}\n{}\n{}", status.frame, status.adapter, status.limits));
+    show_message(&format!("{}\n{}\n{}\n{}", status.frame, status.sim, status.adapter, status.limits));
 }
 
 /// Browser identity for result lines (adapter strings are not identifying,

@@ -51,6 +51,9 @@ pub fn query_param(name: &str) -> Option<String> {
     super::find_param(args.iter().filter_map(|a| a.strip_prefix("--")), name)
 }
 
+/// Called once after the window exists (web: give the canvas keyboard focus).
+pub fn window_created(_window: &Window) {}
+
 /// Loading / progress message (before the status line exists).
 pub fn show_message(text: &str) {
     log::info!("{text}");
@@ -65,7 +68,7 @@ pub fn show_fatal(detail: &str) {
 pub fn show_status(window: &Window, status: &Status) {
     static LOGGED: OnceLock<()> = OnceLock::new();
     LOGGED.get_or_init(|| log::info!("{}\n{}", status.adapter, status.limits));
-    window.set_title(&format!("Antology — {}", status.frame));
+    window.set_title(&format!("Antology — {} — {}", status.frame, status.sim));
 }
 
 /// Browser / OS identity for result lines.

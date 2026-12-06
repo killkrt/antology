@@ -7,6 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+antsim = { path = "../antsim" }
 # No silent WebGL fallback: WebGPU in browsers, Metal natively (CLAUDE.md conventions).
 wgpu = { version = "31", default-features = false, features = ["std", "metal", "wgsl", "webgpu"] }
 winit = "0.30"
@@ -24,4 +25,9 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 console_log = "1"
 console_error_panic_hook = "0.1"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Location", "Navigator", "Performance"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "Location", "Navigator", "Performance"] }
+
+[dev-dependencies]
+# Same naga as wgpu 31: validates every composed shader and the WGSL struct
+# sizes in `cargo test` (no GPU needed, runs in CI).
+naga = { version = "31", features = ["wgsl-in"] }

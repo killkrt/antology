@@ -120,6 +120,7 @@ dependencies = [
 name = "antology"
 version = "0.1.0"
 dependencies = [
+ "antsim",
  "bytemuck",
  "console_error_panic_hook",
  "console_log",
@@ -127,6 +128,7 @@ dependencies = [
  "glam",
  "js-sys",
  "log",
+ "naga",
  "pollster",
  "wasm-bindgen",
  "wasm-bindgen-futures",

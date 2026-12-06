@@ -9,9 +9,9 @@ Documents to read at the start of a session:
 
 ## Current state
 
-- **Current milestone:** M2 — simulation reference model (CPU): **done**, merged into `main` (`7f221e4`, pushed). Next milestone: M3.
-- **Active branch:** none: `main` @ `7f221e4` (the M2 branch is merged; M3 starts on `feature/m3-render`).
-- **Next step:** M3 in a NEW session, on a new branch `feature/m3-render` from `main`: read `MILESTONES.md` § M3 and "M2 result" below (it lists what the renderer must know about `antsim`).
+- **Current milestone:** M3 — rendering and first colony: **done**, merged into `main` and pushed (deploys to Pages). Next milestone: M4.
+- **Active branch:** none: `main` (the M3 branch `feature/m3-render` is merged).
+- **Next step:** M4 in a NEW session, on a new branch `feature/m4-gpu-sim` from `main`: read `MILESTONES.md` § M4, "M3 status" (backend seam: a `GpuBackend` must write the same three buffers with the same layouts) and "M2 result" (GPU port notes).
 
 ## Milestones
 
@@ -22,7 +22,7 @@ Scope and acceptance criteria: [`MILESTONES.md`](MILESTONES.md).
 | P0 | Product definition | done | `feature/p0-product` | `PRODUCT.md`, `MILESTONES.md` written from the owner interview |
 | M1 | Scaffold and deploy | done | `feature/m1-scaffold` | Live on Pages; native, Chrome, Safari checked |
 | M2 | Simulation reference model (CPU) | done | `feature/m2-sim-reference` | Merged into `main`. Weiss et al. Algorithm 1 + 3 traffic rules; crowd 10k 4 % overlap, foraging 0.4 % |
-| M3 | Rendering and first colony | todo | `feature/m3-render` | First release that shows ants |
+| M3 | Rendering and first colony | done | `feature/m3-render` | Merged into `main`. Chrome 158: 60 fps at 3000 ants (CPU backend), trails at ~1 min |
 | M4 | GPU simulation | todo | `feature/m4-gpu-sim` | First Chrome performance measurement |
 | M5 | UI shell and basic tools | todo | `feature/m5-ui-tools` | |
 | M6 | Rocks | todo | `feature/m6-rocks` | |
@@ -46,6 +46,8 @@ Status values: `todo`, `in-progress`, `blocked`, `done`.
 - 2026-12-06 — M2 agent decisions: paper values kept (blend 0.0385, 1 + 6 iterations, omega 1.2); horizon 1 s / range 6 / strength 0.3 (Pezzza: 2.5 s; 1 s is enough here and costs a quarter); carrier mass 3; no friction / XSPH / acceleration clamp; nest radius `max(authored, 0.1 sqrt(population))`; deposits per distance walked; heavy 10k crowd test kept out of the default test run (`#[ignore]`), a 2k version runs in CI.
 - 2026-12-06 — M2 owner answer: step-time numbers of M2 are exploratory (machine not confirmed idle); no formal timing run.
 
+- 2026-12-06 — M3 release: committed, fast-forward merged into `main` and pushed by the agent **on the owner's explicit request** (one-off; ask for every milestone).
+- 2026-12-06 — M3 agent decisions: see "M3 result" (default 3000 ants, `ANT_SCALE` 0.75, palette, 4x MSAA, 80 % framing, constants generated from Rust into WGSL, naga dev-dependency for shader tests).
 - 2026-12-06 — M2 release: the fast-forward merge of `feature/m2-sim-reference` into `main` and the push were done by the agent **on the owner's explicit request** (again a one-off; ask for every milestone).
 - 2026-12-06 — M1 release: repo made public and Pages configured by the owner; the fast-forward merge of `feature/m1-scaffold` into `main` and the push were done by the agent **on the owner's explicit request** (one-off exception to "the owner merges"; ask again for later milestones).
 
@@ -62,6 +64,29 @@ Status values: `todo`, `in-progress`, `blocked`, `done`.
 - 2026-12-06 — Repo created with documents only (owner choice); spike code is ported milestone by milestone from `killkrt/antology_spike` @ `e6db9b2`.
 - 2026-12-06 — Repo named `antology`, **private for now** (owner choice; GitHub Pages on a free account needs it public — make it public before the first deploy). The spike repo was renamed to `antology_spike` (owner choice).
 - 2026-12-06 — Architecture: Option C (all GPU), from the spike recommendation.
+
+## M3 result (2026-12-06)
+
+Delivered on `feature/m3-render` (merged into `main`):
+- [x] Backend seam `crates/antology/src/backend/` (`SimBackend`: `world()`, `buffers()` = ants / mound table / field storage buffers the renderer binds once, `step(ctx, n)`, `prepare(ctx, field)`, `stats()`); `CpuBackend` wraps `antsim::Sim` (capacity = population) and uploads with `write_buffer` every frame (field only while the overlay is on, only active colonies' channels). Parameter `backend=cpu` (the only one until M4).
+- [x] Shared WGSL: `shader.rs` prepends constants generated from Rust (`FLAG_*`, `COLONY_*`, `MAX_COLONIES`, `MAX_FOOD_PILES`, `MOUND_FOOD`, `MOUND_COUNT`) + `shaders/common.wgsl` (`Globals`, `Ant` = `antsim::Ant` 40 bytes, `Mound` 16 bytes). Tests (naga 31 dev-dependency, runs in CI): every module parses + validates (uniformity included), WGSL struct sizes == Rust sizes. Error lines map to `constants:N` / `common.wgsl:N` / `<module>.wgsl:N`.
+- [x] `render.rs` (`Renderer`, `Targets`, `Globals` 208 bytes): one 4x MSAA pass: ground (+ bilinear pheromone overlay, summed over colonies: to-food red, to-home blue, gain 2), mounds (instanced unit dome, `MOUND_COUNT` instances from the backend's table, faceted shading, nest = earth tinted with the colony colour + dark entrance, food = speckled green-yellow, radius = `FoodPile::circle()` so piles shrink), ants (instanced, `capacity` instances, hidden when not `on_surface()`, body along `vel` above 0.8 u/s, along `heading` below 0.2 u/s, blended between; colony colour from `Globals.colony_color`, pellet shown only while carrying). `gpu.rs` keeps device / surface / submission only.
+- [x] `mesh.rs`: spike ant mesh (240 triangles incl. pellet), scaled by `ANT_SCALE = 0.75` (body ~0.7 long, so ants touching head to tail at the 0.6 contact distance barely interpenetrate); unit mound mesh.
+- [x] Camera F1 desktop: wheel zoom, right-drag orbit, left-drag (navigate tool) / middle-drag pan; keyboard WASD / arrows, Q / E, R / F, + / -, C; target clamped over the world. Canvas context menu disabled. Web: canvas focused at start.
+- [x] Fixed-step clock (`app.rs` `SimClock`): steps = round(real time × speed / SIM_DT) with the remainder carried, capped at 2 × speed per frame (stalls are dropped); exactly one step per frame at 60 Hz despite jitter (tested). Space pause, 1–4 = 1×/2×/4×/8×, status shows the speed reached.
+- [x] Status line: second line with backend, simulated time, ants (on surface, carrying), delivered, food left, CPU step ms, speed, overlay.
+- [x] Headless picture tool `--shot` (`shot.rs`, native only). Checked with it: at 60 s simulated (3k ants) four clear trails nest ↔ piles, overlay readable, close-ups of nest and pile fine.
+- [x] Chrome check (2026-12-06, agent-run with the owner's permission, machine confirmed idle by the owner): Chrome 158.0.8127.108, MacBook Air M4, canvas 2400×1584 px, default scenario 3000 ants, whole-world framing: **60.0 fps, mean 16.7 ms, 0.0 % > 25 ms**; at t = 81 s four clear trails nest ↔ piles, 2,450 delivered; CPU step in Chrome **4.6 ms** (WASM, ~1 ms timer resolution; 2× the native 2.2 ms): ~10k ants would not hold 60 fps on the CPU backend, as expected. **M3 acceptance met.**
+- [x] Committed, fast-forward merged into `main` and pushed by the agent **on the owner's explicit request** (one-off, as for M1 / M2).
+
+Known issues / notes for later milestones:
+- CPU backend in Chrome: 4.6 ms / step at 3k (WASM). Fine for the debug backend; M4 replaces it as default.
+- Ants are drawn for every slot (`capacity` instances, hidden ones degenerate): fine at 3k; M12 (LOD) should cull / compact.
+- The pheromone overlay sums all colonies with fixed colours; per-colony colours and the off / all / one modes are F7 (M5 / M10).
+- At whole-world framing ants are 2–3 px specks (readable as trails); judge the default framing again in M15.
+- `--shot` is the way to check visuals headless; it uses the CPU backend only (extend to `backend=gpu` in M4 for a visual diff).
+
+Agent decisions (M3): default population 3000 (CPU backend; M2 step ~1 ms per 1k ants, the `--shot` run measured 2.2 ms / step at 3k, exploratory); initial view frames 80 % of the world; colony palette (linear) dark red-brown / light amber / mid blue / pale cream (lightness differs; M10 uses the other three, M15 art pass); 4x MSAA (re-check cost in M12); shot tool lives in the app crate behind `cfg(not(wasm32))`.
 
 ## M2 result (2026-12-06)
 
@@ -120,6 +145,8 @@ Still valid; the implementation and measurements are in "M2 result" above.
 ## Session log
 
 <!-- Newest first. Format: YYYY-MM-DD — milestone — what changed, where it stopped, next step -->
+
+- 2026-12-06 — M3 — done. Backend seam + CPU backend, shared WGSL with generated constants and naga tests, instanced ants / mounds / overlay renderer (4x MSAA), F1 desktop camera + keys, fixed-step clock, headless `--shot` tool. Chrome check passed (60 fps, 0 % dropped, trails at 81 s). Merged into `main` on the owner's request and pushed. Next: M4 in a new session.
 
 - 2026-12-06 — M2 (session 2) — done. Algorithm 1 implemented; the faithful version gridlocks at 10k; three strict-collision traffic rules make it flow (owner-approved; numbers in "M2 result"); acceptance tests green in release, clippy clean on both targets, `CLAUDE.md` Commands updated. Committed and merged into `main` (`7f221e4`) on the owner's request, pushed. Next: M3 in a new session.
 

@@ -22,6 +22,8 @@ pub use web::*;
 pub struct Status<'a> {
     /// Frame rate line, e.g. "60.0 fps · 16.7 ms · 0.0 % > 25 ms · 2560×1600 px".
     pub frame: &'a str,
+    /// Simulation line (backend, ants, food, step time, speed, overlay).
+    pub sim: &'a str,
     /// Adapter summary (name, backend, device type, relevant features).
     pub adapter: &'a str,
     /// Selected device limits.

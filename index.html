@@ -32,7 +32,8 @@
   </style>
 </head>
 <body>
-  <canvas id="app"></canvas>
+  <!-- No context menu: right-drag orbits the camera (PRODUCT F1). -->
+  <canvas id="app" oncontextmenu="return false"></canvas>
   <pre id="status">loading…</pre>
 
   <div id="nogpu" hidden>
