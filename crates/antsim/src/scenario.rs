@@ -47,7 +47,9 @@ pub struct Scenario {
     pub half: f32,
     /// 1..=MAX_COLONIES colonies.
     pub colonies: Vec<ColonySpec>,
-    /// 0..=MAX_FOOD_PILES piles.
+    /// 0..=MAX_FOOD_PILES pile slots: slot k is pile k of the simulation
+    /// (`food` module); `amount == 0` marks a free slot (only between used
+    /// ones: the list never ends with a free slot after an edit).
     pub food: Vec<FoodSpec>,
     pub params: Params,
     /// Seed of every random choice (spawn positions, wander).

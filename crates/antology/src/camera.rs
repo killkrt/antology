@@ -3,7 +3,7 @@
 //! world units = ant lengths.
 
 use glam::camera::rh::{proj::directx, view};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
 const FOV_Y_DEG: f32 = 45.0;
 
@@ -60,6 +60,26 @@ impl OrbitCamera {
         let far = self.distance * 3.0 + half_world * 4.0;
         // WebGPU clip space: y up, depth in [0, 1] (the DirectX convention, LESSONS L4).
         directx::perspective(FOV_Y_DEG.to_radians(), aspect, near, far) * view
+    }
+
+    /// The ground point (world x, z) seen at normalised device coordinates
+    /// `ndc` (x right, y up, both in [-1, 1]); `None` when the ray does not
+    /// hit the ground plane in front of the camera. Ground picking stays on
+    /// the CPU (`PRODUCT.md` T2); M8 replaces the plane with the height field.
+    pub fn ground_point(&self, aspect: f32, half_world: f32, ndc: Vec2) -> Option<Vec2> {
+        let inv = self.view_proj(aspect, half_world).inverse();
+        // WebGPU depth range [0, 1]: near plane at 0, far plane at 1.
+        let near = inv.project_point3(Vec3::new(ndc.x, ndc.y, 0.0));
+        let far = inv.project_point3(Vec3::new(ndc.x, ndc.y, 1.0));
+        let dir = far - near;
+        if dir.y.abs() < 1e-9 {
+            return None;
+        }
+        let t = -near.y / dir.y;
+        (t > 0.0).then(|| {
+            let p = near + dir * t;
+            Vec2::new(p.x, p.z)
+        })
     }
 
     /// Drag in pixels.
@@ -121,6 +141,24 @@ mod tests {
         let ndc = clip.truncate() / clip.w;
         assert!(ndc.x.abs() < 1e-5 && ndc.y.abs() < 1e-5);
         assert!(ndc.z > 0.0 && ndc.z < 1.0);
+    }
+
+    #[test]
+    fn ground_point_inverts_the_projection() {
+        let mut cam = OrbitCamera::framing(100.0, 1.6);
+        cam.target = Vec3::new(12.0, 0.0, -7.0);
+        let centre = cam.ground_point(1.6, 100.0, Vec2::ZERO).unwrap();
+        assert!((centre - Vec2::new(12.0, -7.0)).length() < 1e-2, "{centre}");
+        let vp = cam.view_proj(1.6, 100.0);
+        for (x, z) in [(40.0, 30.0), (-60.0, 10.0), (0.0, -80.0)] {
+            let clip = vp * glam::Vec4::new(x, 0.0, z, 1.0);
+            let ndc = Vec2::new(clip.x / clip.w, clip.y / clip.w);
+            let p = cam.ground_point(1.6, 100.0, ndc).unwrap();
+            assert!((p - Vec2::new(x, z)).length() < 0.05, "{x},{z} -> {p}");
+        }
+        // Low camera, looking at the top edge of the screen: above the horizon.
+        cam.pitch = 0.05;
+        assert!(cam.ground_point(1.6, 100.0, Vec2::new(0.0, 1.0)).is_none());
     }
 
     #[test]

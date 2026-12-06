@@ -13,6 +13,7 @@ struct Globals {
     counts: vec4<u32>,    // x: colonies, yzw: unused
     colony_color: array<vec4<f32>, 4>, // MAX_COLONIES entries, linear rgb
     food_color: vec4<f32>,
+    brush: vec4<f32>,     // tool brush ring: x, z, radius, mode (0 none, 1 add food, 2 remove food)
 };
 
 // One ant slot as written by the simulation (`antsim::Ant`, 40 bytes). The

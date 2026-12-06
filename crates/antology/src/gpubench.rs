@@ -38,11 +38,18 @@
 //! so the GPU clock stays up; `docs/spike/LESSONS.md` L7). Exploratory unless
 //! the machine was confirmed idle.
 //!
+//! **Food edits** (`GPUBENCH-EDIT`, at step 10): the CPU state is loaded into
+//! a fresh GPU backend, the same edit sequence (grow, shrink, place in a new
+//! slot, clear, trim) is applied to both, both run one step; the piles must
+//! match exactly (centre, authored, remaining), the step must pass the
+//! re-synced tolerance, and the GPU backend's pile estimate
+//! (`SimBackend::piles`) must equal the real piles once the readback is back.
+//!
 //! `GPUBENCH-RESULT PASS|FAIL`; the process exits with status 1 on FAIL.
 
 use std::time::Instant;
 
-use antsim::{CHANNELS_PER_COLONY, Scenario, Sim, measure_contacts};
+use antsim::{CHANNELS_PER_COLONY, PileEdit, Scenario, Sim, measure_contacts};
 
 use crate::backend::gpu::Snapshot;
 use crate::backend::{GpuBackend, GpuCtx, SimBackend};
@@ -143,6 +150,64 @@ fn compare(kind: &str, cpu: &Sim, gpu: &Snapshot, step: u32, tol: &Tolerance) ->
     (line, pass)
 }
 
+/// The edit sequence of `GPUBENCH-EDIT` (default scenario: 4 piles).
+fn edit_sequence(c: &Sim) -> Vec<(usize, PileEdit)> {
+    let f = c.food();
+    vec![
+        (0, PileEdit::Grow { x: f[0].x + 1.0, y: f[0].y, amount: 500 }),
+        (1, PileEdit::Shrink { amount: 300 }),
+        (6, PileEdit::Place { x: -60.0, y: 40.0, amount: 1500 }),
+        (2, PileEdit::Shrink { amount: 1_000_000 }),
+        (2, PileEdit::Clear),
+        (9, PileEdit::Place { x: 50.0, y: -50.0, amount: 800 }),
+        (9, PileEdit::Clear),
+        (6, PileEdit::Grow { x: -59.0, y: 40.5, amount: 70 }),
+    ]
+}
+
+/// Food edits on both backends from the same state, then one step.
+fn edit_check(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    scenario: &Scenario,
+    c: &Sim,
+    step: u32,
+) -> Result<(String, bool), String> {
+    let ctx = GpuCtx { device, queue, timer: None };
+    let wait = || device.poll(wgpu::PollType::wait_indefinitely()).map(|_| ()).map_err(|e| format!("poll: {e}"));
+    let mut g = pollster::block_on(GpuBackend::new(device, queue, scenario.clone()))?;
+    g.load(queue, c);
+    let mut c1 = c.clone();
+    let edits = edit_sequence(c);
+    for &(k, e) in &edits {
+        c1.edit_pile(k, e);
+    }
+    g.edit_piles(&edits);
+    // Before the step: the estimate already includes the queued edits.
+    let mut pass = g.piles() == c1.food() && g.scenario().food == c1.scenario().food;
+    c1.step(&|| 0.0);
+    g.step(&ctx, 1);
+    wait()?;
+    g.prepare(&ctx, false);
+    let snap = g.snapshot(device, queue);
+    let n = c1.food().len();
+    let gpu_piles: Vec<_> = snap.state.piles[..n]
+        .iter()
+        .map(|p| antsim::sim::FoodPile { x: p.center[0], y: p.center[1], authored: p.authored, remaining: p.remaining })
+        .collect();
+    let piles_equal = gpu_piles == c1.food();
+    let trailing_clear = snap.state.piles[n..].iter().all(|p| p.authored == 0 && p.remaining == 0);
+    let estimate = g.piles() == c1.food();
+    pass &= piles_equal && trailing_clear && estimate;
+    let (line, step_pass) = compare("GPUBENCH-EDIT", &c1, &snap, step + 1, &RESYNCED);
+    Ok((
+        format!(
+            "{line} | piles equal {piles_equal} | slots after {n} clear {trailing_clear} | estimate equal {estimate}"
+        ),
+        pass && step_pass,
+    ))
+}
+
 fn contact_line(c: &antsim::ContactStats) -> String {
     format!(
         "live {} pairs {} deep {} mean {:.3} % max {:.2} %",
@@ -195,6 +260,7 @@ pub fn run() -> Result<(), String> {
     let mut all_pass = true;
     for &n in &ants {
         let scenario = Scenario::default_with_population(n);
+        let base_scenario = scenario.clone();
         let (half, piles) = (scenario.half, scenario.food.len());
         let mut cpu = if with_cpu { Some(Sim::new(scenario.clone(), n as usize)?) } else { None };
         if let Some(c) = cpu.as_mut() {
@@ -246,6 +312,11 @@ pub fn run() -> Result<(), String> {
                     p.step(&ctx, 1);
                     wait()?;
                     let (line, pass) = compare("GPUBENCH-STEP", &c1, &p.snapshot(&device, &queue), m + 1, &RESYNCED);
+                    all_pass &= pass;
+                    println!("{line} | {tag}");
+                }
+                if m == 10 && !crush {
+                    let (line, pass) = edit_check(&device, &queue, &base_scenario, c, m)?;
                     all_pass &= pass;
                     println!("{line} | {tag}");
                 }

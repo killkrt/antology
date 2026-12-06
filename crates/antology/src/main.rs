@@ -14,10 +14,15 @@
 //! - `quit`     native only: exit after the measurement
 //! - `shot=FILE` native only: headless offscreen picture, no window (`shot.rs`)
 //! - `gpubench` native only: headless CPU-vs-GPU diff and GPU timing (`gpubench.rs`)
+//! - `cmd=LIST` commands to run (`command.rs`): `;`-separated, each
+//!   optionally `@S cmd` = at simulated second S, e.g.
+//!   `cmd=speed 4;@30 food add 50 -40 2;@90 food remove 50 -40 3`
+//! - `dev`      web only: show the developer overlay (frame / sim / adapter / limits)
 
 mod app;
 mod backend;
 mod camera;
+mod command;
 mod frame_stats;
 mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,6 +36,7 @@ mod shader;
 #[cfg(not(target_arch = "wasm32"))]
 mod shot;
 mod timing;
+mod tools;
 
 use winit::event_loop::EventLoop;
 

@@ -1,5 +1,5 @@
 //! Application: window, GPU start-up, simulation backend, frame loop, camera
-//! input, status line.
+//! and tool input, commands, UI updates.
 //!
 //! One colony on the default scenario, simulated by the GPU backend (M4,
 //! default) or the CPU backend (`backend=cpu`), rendered as instanced ants,
@@ -7,19 +7,30 @@
 //! measurement (`measure.rs`); with `report=PORT` the result line goes to a
 //! local listener and the app halts (unattended browser batches, T11);
 //! natively `quit` exits after it.
-//! Controls until the M5 UI (keyboard shortcuts are developer-level):
-//! - mouse (F1 desktop): wheel = zoom, right-drag = orbit, left-drag (the
-//!   navigate tool, the only tool so far), middle-drag or Shift+drag = pan;
-//! - touch: one finger orbits, two fingers pan / pinch / twist (M13 reworks it);
-//! - keys: WASD / arrows pan, Q / E rotate, R / F tilt, + / - zoom, C reset
-//!   view, P pheromone overlay, Space pause, 1-4 speed 1x / 2x / 4x / 8x.
 //!
-//! M5 introduces the platform-neutral command type and the real UI (`PRODUCT.md` T8).
+//! Every non-pointer action is a `Command` (`command.rs`, T8): web UI
+//! buttons (`platform::take_commands`), keys, and the `cmd=` parameter
+//! (`;`-separated, `@S` = at simulated second S). Controls:
+//! - mouse (F1 desktop): wheel = zoom, right-drag = orbit, middle-drag or
+//!   Shift+left-drag = pan; left button = the active tool (navigate: pan;
+//!   food tools: hold to add / remove food under the cursor, `tools.rs`);
+//! - touch: one finger = the food tool when one is active, else orbit; two
+//!   fingers pan / pinch / twist (M13 reworks touch);
+//! - keys: WASD / arrows pan, Q / E rotate, R / F tilt, + / - zoom, C reset
+//!   view, P pheromone overlay, Space pause, 1-4 speed 1x / 2x / 4x / 8x,
+//!   V navigate tool, B add-food tool, X remove-food tool, [ / ] shorter /
+//!   longer trail life (evaporation, F11 brought forward).
+//!
+//! The UI (web: HTML overlay of `index.html`; native: window title) shows
+//! the tool bar, time controls with the speed reached, overlay toggle and
+//! statistics (F2, F3, F7, F8); the old status lines are the developer
+//! overlay (`?dev`).
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use antsim::{SIM_DT, Scenario};
+use glam::Vec2;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -28,12 +39,14 @@ use winit::window::{Window, WindowId};
 
 use crate::backend::{CpuBackend, GpuBackend, SimBackend};
 use crate::camera::OrbitCamera;
+use crate::command::{Command, SPEEDS, Scheduled, Tool, TrailLife};
 use crate::frame_stats::{DROPPED_MS, FrameStats};
 use crate::gpu::Gpu;
 use crate::measure::Measurement;
 use crate::platform;
-use crate::render::Globals;
+use crate::render::{BRUSH_ADD, BRUSH_REMOVE, Globals};
 use crate::timing::GpuTimes;
+use crate::tools::{self, Brush};
 
 /// Default ant count of the GPU backend: the desktop guarantee (PRODUCT §2).
 /// Override with `ants=N`.
@@ -48,8 +61,6 @@ const GRID_SPACING: f32 = 10.0;
 const FRAME_FRACTION: f32 = 0.8;
 /// Pheromone overlay display gain: shown opacity = 1 - exp(-value * gain).
 const OVERLAY_GAIN: f32 = 2.0;
-/// Time speeds selectable with keys 1-4 (F2).
-const SPEEDS: [u32; 4] = [1, 2, 4, 8];
 /// At most this many steps per frame per unit of speed: a slow frame catches
 /// up a little, a long stall is dropped instead of replayed.
 const CATCH_UP: u32 = 2;
@@ -64,6 +75,8 @@ const PAUSE_GAP_MS: f64 = 1000.0;
 const KEY_PAN: f32 = 0.8;
 const KEY_TURN: f32 = 1.5;
 const KEY_ZOOM: f32 = 8.0;
+/// How long a notice (`platform::show_toast`) stays.
+const TOAST_MS: f64 = 2000.0;
 
 pub enum UserEvent {
     GpuReady(Result<Box<Gpu>, String>),
@@ -84,6 +97,9 @@ struct Input {
     touches: Vec<(u64, (f64, f64))>,
     /// Held keys that move the camera continuously.
     held: HashSet<KeyCode>,
+    shift: bool,
+    /// The active food tool is applied this frame (left button / one finger held).
+    painting: bool,
 }
 
 /// Fixed-step clock: real time × speed is turned into whole `SIM_DT` steps.
@@ -146,6 +162,12 @@ pub struct App {
     measurement: Option<Measurement>,
     /// Set after a reported measurement: no more frames.
     halted: bool,
+    tool: Tool,
+    brush: Brush,
+    /// `cmd=` commands not yet run (sorted by time).
+    schedule: Vec<Scheduled>,
+    toast_until: f64,
+    ui_started: bool,
 }
 
 impl App {
@@ -154,13 +176,28 @@ impl App {
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|&s| s > 0.0)
             .map(|s| Measurement::new(s, platform::now_ms()));
+        let schedule = match platform::query_param("cmd").map(|t| crate::command::parse_list(&t)) {
+            Some(Ok(list)) => list,
+            Some(Err(e)) => {
+                log::error!("cmd: {e}");
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
         Self {
             events: Some(proxy.clone()),
             proxy: Some(proxy),
             gpu: None,
             backend: None,
             camera: OrbitCamera::framing(antsim::scenario::DEFAULT_HALF * FRAME_FRACTION, 1.6),
-            input: Input { drag: Drag::None, cursor: None, touches: Vec::new(), held: HashSet::new() },
+            input: Input {
+                drag: Drag::None,
+                cursor: None,
+                touches: Vec::new(),
+                held: HashSet::new(),
+                shift: false,
+                painting: false,
+            },
             clock: SimClock { paused: false, speed: 1, debt: 0.0, window_steps: 0, window_ms: 0.0, reached: None },
             overlay: false,
             stats: FrameStats::new(STATS_WINDOW_MS),
@@ -169,6 +206,118 @@ impl App {
             last_status_ms: f64::NEG_INFINITY,
             measurement,
             halted: false,
+            tool: Tool::Navigate,
+            brush: Brush::default(),
+            schedule,
+            toast_until: f64::NEG_INFINITY,
+            ui_started: false,
+        }
+    }
+
+    fn toast(&mut self, text: &str) {
+        platform::show_toast(Some(text));
+        self.toast_until = platform::now_ms() + TOAST_MS;
+    }
+
+    /// Run one command (UI, keyboard, `cmd=`).
+    fn apply(&mut self, cmd: Command) {
+        match cmd {
+            Command::Tool(t) => {
+                self.tool = t;
+                self.input.painting = false;
+            }
+            Command::Pause(v) => self.clock.paused = v.unwrap_or(!self.clock.paused),
+            Command::Speed(s) => {
+                self.clock.speed = s;
+                self.clock.paused = false;
+            }
+            Command::Overlay(v) => self.overlay = v.unwrap_or(!self.overlay),
+            Command::ResetView => self.reset_view(),
+            Command::TrailLife(change) => {
+                if let Some(backend) = self.backend.as_mut() {
+                    let mut params = backend.scenario().params;
+                    params.evaporation = 1.0 / change.apply(1.0 / params.evaporation);
+                    backend.set_params(params);
+                }
+            }
+            Command::Food { add, x, y, seconds } => {
+                let rate = if add { tools::ADD_RATE } else { tools::REMOVE_RATE };
+                self.food_brush(add, x, y, (rate * seconds).round() as u32);
+            }
+        }
+    }
+
+    /// Apply the food brush at simulation point (x, y) with `amount` units.
+    fn food_brush(&mut self, add: bool, x: f32, y: f32, amount: u32) {
+        let Some(backend) = self.backend.as_mut() else { return };
+        if let Some(problem) = tools::apply(backend.as_mut(), add, x, y, amount) {
+            self.toast(problem);
+        }
+    }
+
+    /// Ground point (simulation x, y) under the cursor.
+    fn cursor_ground(&self) -> Option<Vec2> {
+        let gpu = self.gpu.as_ref()?;
+        let (x, y) = self.input.cursor?;
+        let (w, h) = gpu.size();
+        let ndc = Vec2::new((2.0 * x / w.max(1) as f64 - 1.0) as f32, (1.0 - 2.0 * y / h.max(1) as f64) as f32);
+        self.camera.ground_point(gpu.aspect(), self.half_world(), ndc)
+    }
+
+    /// UI commands, due `cmd=` commands and the held food tool, before the
+    /// frame's steps. Returns the brush ring to draw.
+    fn frame_input(&mut self, interval_ms: f64) -> [f32; 4] {
+        for cmd in platform::take_commands() {
+            self.apply(cmd);
+        }
+        if let Some(backend) = self.backend.as_ref() {
+            let t = backend.stats().steps as f32 * SIM_DT;
+            let due = self.schedule.iter().take_while(|s| s.at.is_none_or(|at| at <= t)).count();
+            for s in self.schedule.drain(..due).collect::<Vec<_>>() {
+                log::info!("cmd at t = {t:.2} s: {:?}", s.cmd);
+                self.apply(s.cmd);
+            }
+        }
+        let add = match self.tool {
+            Tool::Navigate => return [0.0; 4],
+            Tool::FoodAdd => true,
+            Tool::FoodRemove => false,
+        };
+        let Some(p) = self.cursor_ground() else { return [0.0; 4] };
+        if self.input.painting {
+            let rate = if add { tools::ADD_RATE } else { tools::REMOVE_RATE };
+            let amount = self.brush.amount(rate, (interval_ms / 1000.0).min(0.1) as f32);
+            self.food_brush(add, p.x, p.y, amount);
+        }
+        if add { [p.x, p.y, tools::ADD_RING, BRUSH_ADD] } else { [p.x, p.y, tools::ERASE_RADIUS, BRUSH_REMOVE] }
+    }
+
+    /// Controls every frame (the web side writes the DOM only on change),
+    /// statistics on `refresh`.
+    fn update_ui(&mut self, now: f64, refresh: bool) {
+        if now > self.toast_until {
+            platform::show_toast(None);
+        }
+        let controls = platform::Controls {
+            tool: self.tool,
+            paused: self.clock.paused,
+            speed: self.clock.speed,
+            reached: self.clock.reached.map(|r| (r * 10.0).round() as f32 / 10.0),
+            overlay: self.overlay,
+            trail_life: self.backend.as_ref().map_or(0.0, |b| 1.0 / b.scenario().params.evaporation),
+        };
+        platform::show_controls(&controls);
+        if let (true, Some(backend)) = (refresh, self.backend.as_ref()) {
+            let s = backend.stats();
+            let secs = (s.steps as f64 * SIM_DT as f64) as u64;
+            let stats: platform::Stats = [
+                ("ants", platform::fmt_count(s.population as u64)),
+                ("collected", platform::fmt_count(s.delivered)),
+                ("food", platform::fmt_count(s.food_remaining)),
+                ("fps", self.stats.fps().map_or("–".into(), |f| format!("{f:.0}"))),
+                ("time", format!("{}:{:02}", secs / 60, secs % 60)),
+            ];
+            platform::show_stats(&stats);
         }
     }
 
@@ -215,6 +364,9 @@ impl App {
         log::info!("simulation: backend {}, world {:?}", backend.name(), backend.world());
         self.backend = Some(backend);
         self.reset_view();
+        if !std::mem::replace(&mut self.ui_started, true) {
+            platform::ui_ready();
+        }
     }
 
     fn redraw(&mut self) {
@@ -232,6 +384,7 @@ impl App {
         };
         self.last_frame_ms = Some(now);
         self.keyboard_camera((interval / 1000.0).min(0.1) as f32);
+        let brush = self.frame_input(interval);
         let steps = self.clock.steps(interval);
         let half = self.half_world();
         self.camera.clamp_target(half);
@@ -250,13 +403,14 @@ impl App {
         backend.step(&ctx, steps);
         backend.prepare(&ctx, self.overlay);
         let world = backend.world();
-        let globals = Globals::new(
+        let mut globals = Globals::new(
             self.camera.view_proj(gpu.aspect(), half),
             ((now - self.start_ms) / 1000.0) as f32,
             &world,
             GRID_SPACING,
             if self.overlay { OVERLAY_GAIN } else { 0.0 },
         );
+        globals.brush = brush;
         let presented = gpu.render(&globals);
         if presented {
             self.stats.frame(now);
@@ -275,7 +429,7 @@ impl App {
                 ),
                 _ => format!("– fps · {w}×{h} px"),
             };
-            let mut sim = sim_line(backend.as_ref(), &self.clock, self.overlay, gpu.gpu_times);
+            let mut sim = sim_line(backend.as_ref(), &self.clock, self.overlay, self.tool, gpu.gpu_times);
             if let Some(m) = &self.measurement {
                 sim += &format!(" · measuring {:.0} %", m.progress() * 100.0);
             }
@@ -284,6 +438,7 @@ impl App {
                 &platform::Status { frame: &frame, sim: &sim, adapter: &gpu.adapter_line, limits: &gpu.limits_line },
             );
         }
+        self.update_ui(now, refresh || done);
         if done {
             self.finish_measurement();
             if self.halted {
@@ -361,20 +516,22 @@ impl App {
         if event.repeat {
             return;
         }
-        match code {
-            KeyCode::KeyP => self.overlay = !self.overlay,
-            KeyCode::Space => self.clock.paused = !self.clock.paused,
-            KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4 => {
-                let i = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4]
-                    .iter()
-                    .position(|&c| c == code)
-                    .unwrap_or(0);
-                self.clock.speed = SPEEDS[i];
-                self.clock.paused = false;
-            }
-            KeyCode::KeyC => self.reset_view(),
-            _ => {}
-        }
+        let cmd = match code {
+            KeyCode::KeyP => Command::Overlay(None),
+            KeyCode::Space => Command::Pause(None),
+            KeyCode::Digit1 => Command::Speed(SPEEDS[0]),
+            KeyCode::Digit2 => Command::Speed(SPEEDS[1]),
+            KeyCode::Digit3 => Command::Speed(SPEEDS[2]),
+            KeyCode::Digit4 => Command::Speed(SPEEDS[3]),
+            KeyCode::KeyC => Command::ResetView,
+            KeyCode::KeyV => Command::Tool(Tool::Navigate),
+            KeyCode::KeyB => Command::Tool(Tool::FoodAdd),
+            KeyCode::KeyX => Command::Tool(Tool::FoodRemove),
+            KeyCode::BracketLeft => Command::TrailLife(TrailLife::Shorter),
+            KeyCode::BracketRight => Command::TrailLife(TrailLife::Longer),
+            _ => return,
+        };
+        self.apply(cmd);
     }
 
     fn viewport(&self) -> (f32, f32) {
@@ -387,16 +544,33 @@ impl App {
     fn touch(&mut self, t: Touch) {
         let p = (t.location.x, t.location.y);
         let (scale, viewport_h) = self.viewport();
+        let tool_active = self.tool != Tool::Navigate;
         let touches = &mut self.input.touches;
         match t.phase {
             TouchPhase::Started => {
                 if touches.len() < 2 {
                     touches.push((t.id, p));
                 }
+                // One finger = the active food tool; a second finger turns it into a gesture.
+                self.input.painting = tool_active && touches.len() == 1;
+                if self.input.painting {
+                    self.input.cursor = Some(p);
+                    self.brush.reset();
+                }
             }
-            TouchPhase::Ended | TouchPhase::Cancelled => touches.retain(|&(id, _)| id != t.id),
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                touches.retain(|&(id, _)| id != t.id);
+                if self.input.painting {
+                    self.input.painting = false;
+                    self.input.cursor = None;
+                }
+            }
             TouchPhase::Moved => {
                 let Some(i) = touches.iter().position(|&(id, _)| id == t.id) else { return };
+                if self.input.painting {
+                    self.input.cursor = Some(p);
+                    return;
+                }
                 let before: Vec<(f64, f64)> = touches.iter().map(|&(_, q)| q).collect();
                 touches[i].1 = p;
                 let after: Vec<(f64, f64)> = touches.iter().map(|&(_, q)| q).collect();
@@ -433,7 +607,7 @@ impl App {
 }
 
 /// Status line of the simulation.
-fn sim_line(backend: &dyn SimBackend, clock: &SimClock, overlay: bool, gpu: Option<GpuTimes>) -> String {
+fn sim_line(backend: &dyn SimBackend, clock: &SimClock, overlay: bool, tool: Tool, gpu: Option<GpuTimes>) -> String {
     let s = backend.stats();
     let mut step = backend.last_step_ms().map_or(String::new(), |ms| format!(" · step {ms:.2} ms"));
     if let Some(g) = gpu {
@@ -452,7 +626,7 @@ fn sim_line(backend: &dyn SimBackend, clock: &SimClock, overlay: bool, gpu: Opti
         format!("{}×{reached}", clock.speed)
     };
     format!(
-        "{} · t {:.0} s · ants {} ({} on surface, {} carrying) · delivered {} · food left {}{step} · {speed} · overlay {}",
+        "{} · t {:.0} s · ants {} ({} on surface, {} carrying) · delivered {} · food left {} ({} piles){step} · {speed} · overlay {} · trail life {:.0} s · tool {}",
         backend.name(),
         s.steps as f64 * SIM_DT as f64,
         s.population,
@@ -460,7 +634,10 @@ fn sim_line(backend: &dyn SimBackend, clock: &SimClock, overlay: bool, gpu: Opti
         s.carrying,
         s.delivered,
         s.food_remaining,
+        backend.scenario().food.iter().filter(|f| f.amount > 0).count(),
         if overlay { "on" } else { "off" },
+        1.0 / backend.scenario().params.evaporation,
+        tool.name(),
     )
 }
 
@@ -519,17 +696,30 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::KeyboardInput { event, .. } => self.key(event),
-            WindowEvent::Focused(false) => self.input.held.clear(),
+            WindowEvent::Focused(false) => {
+                self.input.held.clear();
+                self.input.painting = false;
+            }
+            WindowEvent::ModifiersChanged(m) => self.input.shift = m.state().shift_key(),
             WindowEvent::MouseInput { state, button, .. } => {
                 if state == ElementState::Released {
                     self.input.drag = Drag::None;
+                    if button == MouseButton::Left {
+                        self.input.painting = false;
+                    }
                     return;
                 }
-                // F1 desktop: right = orbit; left (navigate tool) and middle = pan.
-                // Shift+left = pan matters once tools own the left button (M5).
+                // F1 desktop: right = orbit; middle and Shift+left = pan; left =
+                // the active tool (navigate: pan; food tools: hold to paint).
                 self.input.drag = match button {
                     MouseButton::Right => Drag::Orbit,
-                    MouseButton::Left | MouseButton::Middle => Drag::Pan,
+                    MouseButton::Middle => Drag::Pan,
+                    MouseButton::Left if self.input.shift || self.tool == Tool::Navigate => Drag::Pan,
+                    MouseButton::Left => {
+                        self.input.painting = true;
+                        self.brush.reset();
+                        Drag::None
+                    }
                     _ => self.input.drag,
                 };
             }
@@ -551,6 +741,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorLeft { .. } => {
                 self.input.cursor = None;
                 self.input.drag = Drag::None;
+                self.input.painting = false;
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let steps = match delta {

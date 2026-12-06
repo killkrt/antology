@@ -82,6 +82,17 @@ pub struct SimStats {
 pub trait SimBackend {
     fn name(&self) -> &'static str;
     fn world(&self) -> WorldInfo;
+    /// The authored scenario as edited so far (T1: owned by the CPU).
+    fn scenario(&self) -> &antsim::Scenario;
+    /// Food pile slots (`antsim::food`): authored amounts and centres exact,
+    /// remaining amounts as recent as the backend knows them (GPU: newest
+    /// readback plus the edits issued after it).
+    fn piles(&self) -> Vec<antsim::sim::FoodPile>;
+    /// Apply food edits in order, before the next step (GPU: queued for the
+    /// next submission, applied even while paused).
+    fn edit_piles(&mut self, edits: &[(usize, antsim::PileEdit)]);
+    /// Change the behaviour parameters (live, from the next step).
+    fn set_params(&mut self, params: antsim::Params);
     fn buffers(&self) -> SceneBuffers<'_>;
     /// Advance `steps` fixed steps of `antsim::SIM_DT`.
     fn step(&mut self, gpu: &GpuCtx, steps: u32);

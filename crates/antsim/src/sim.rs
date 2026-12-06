@@ -43,6 +43,9 @@
 //! 6. **field**: apply deposits, diffuse, evaporate (`field` module).
 //! 7. **food**: subtract claimed units, auto-refill.
 //!
+//! User edits of the authored state (food piles `edit_pile`, population
+//! `set_population`, parameters `set_params`) are applied between steps.
+//!
 //! Strict collisions between all ants on the surface (owner decision): no
 //! pair passes through each other. Algorithm 1 alone then gridlocks at 10k
 //! ants (measured, `docs/PROGRESS.md` M2): the rules that keep the traffic
@@ -68,13 +71,15 @@
 
 use crate::ant::{Ant, FLAG_CARRYING, FLAG_INSIDE};
 use crate::field::{Field, FieldLayout, quantise};
+use crate::food::{PileEdit, apply_pile_edit};
 use crate::grid::Grid;
 use crate::params::{Params, SPEED_SPREAD};
 use crate::population::{CONTROL_DEAD, Population, control_alive, control_colony};
 use crate::rng::{hash2, hash3, pcg, unit, wrap_pi, wrap_tau};
-use crate::scenario::{Circle, ColonySpec, Scenario, food_radius};
+use crate::scenario::{Circle, ColonySpec, FoodSpec, Scenario, food_radius};
 use crate::{
-    ANT_RADIUS, CHANNELS_PER_COLONY, CONTACT_DIST, FIELD_CELL, MAX_COLONIES, SIM_DT, STRIDE, TO_FOOD, TO_HOME,
+    ANT_RADIUS, CHANNELS_PER_COLONY, CONTACT_DIST, FIELD_CELL, MAX_COLONIES, MAX_FOOD_PILES, SIM_DT, STRIDE, TO_FOOD,
+    TO_HOME,
 };
 
 /// Spawned ants are scattered uniformly over a ring around the nest that
@@ -268,6 +273,23 @@ impl Sim {
 
     pub fn set_params(&mut self, params: Params) {
         self.scenario.params = params;
+    }
+
+    /// Apply one food edit to pile slot `k` (`food` module). The slot list
+    /// grows to reach `k`, and free slots at its end are dropped, here and in
+    /// the scenario (the GPU backend keeps the same slot count).
+    pub fn edit_pile(&mut self, k: usize, edit: PileEdit) {
+        assert!(k < MAX_FOOD_PILES, "pile slot {k} out of range");
+        if k >= self.food.len() {
+            self.food.resize(k + 1, FoodPile { x: 0.0, y: 0.0, authored: 0, remaining: 0 });
+            self.claims.resize(k + 1, 0);
+        }
+        apply_pile_edit(&mut self.food[k], edit);
+        while self.food.last().is_some_and(FoodPile::is_free) {
+            self.food.pop();
+        }
+        self.claims.truncate(self.food.len());
+        self.scenario.food = self.food.iter().map(|f| FoodSpec { x: f.x, y: f.y, amount: f.authored }).collect();
     }
 
     // --- read access -------------------------------------------------------

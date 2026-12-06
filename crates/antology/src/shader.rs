@@ -57,6 +57,7 @@ fn constants() -> String {
     s += &u("COLONY_MASK", COLONY_MASK);
     s += &u("MAX_COLONIES", MAX_COLONIES as u32);
     s += &u("MAX_FOOD_PILES", MAX_FOOD_PILES as u32);
+    s += &u("MAX_PILE_EDITS", crate::backend::gpu::MAX_PILE_EDITS as u32);
     s += &u("MOUND_FOOD", MOUND_FOOD);
     s += &u("MOUND_COUNT", MOUND_COUNT as u32);
     s += &u("CONTROL_ALIVE", CONTROL_ALIVE);
@@ -227,5 +228,7 @@ mod tests {
         assert_eq!(size("GridParams"), size_of::<crate::backend::gpu::GridParams>());
         assert_eq!(size("Pile"), size_of::<crate::backend::gpu::Pile>());
         assert_eq!(size("SimState"), size_of::<crate::backend::gpu::SimState>());
+        assert_eq!(size("PileEdit"), size_of::<crate::backend::gpu::PileEditGpu>());
+        assert_eq!(size("PileEdits"), size_of::<crate::backend::gpu::PileEdits>());
     }
 }

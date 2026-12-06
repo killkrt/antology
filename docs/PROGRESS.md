@@ -9,10 +9,10 @@ Documents to read at the start of a session:
 
 ## Current state
 
-- **Current milestone:** M4 — GPU simulation: **done**, merged into `main` and pushed. Next milestone: M5.
+- **Current milestone:** M5 — UI shell and basic tools: **done**, merged into `main` and pushed (owner request). Next milestone: M6.
 - **CI note (2026-12-06):** the Pages workflow had failed since the M2 commit (`antsim` test `groups_pass_through_each_other`: 385 of 400 ants through on Linux x86-64 vs the threshold 390; ~400 on macOS), so Pages stayed at M1 although M2 / M3 were recorded as deployed. Fixed on `fix/ci-counterflow` (threshold 370, reason in the test) and merged on the owner's request once CI was green. Check the CI result after every push (read-only API, see decisions log).
-- **Active branch:** none: `main` (the M4 branch `feature/m4-gpu-sim` is merged).
-- **Next step:** M5 in a NEW session on `feature/m5-ui-tools` from `main`: read `MILESTONES.md` § M5 and "M4 result" (backend seam unchanged; `SimStats.overlap`, GPU timer, `measure=S` path).
+- **Active branch:** none: `main` (the M5 branch `feature/m5-ui-tools` is merged).
+- **Next step:** once M5 is merged, M6 (rocks) in a NEW session on `feature/m6-rocks` from `main`: read `MILESTONES.md` § M6, "M5 result" (command type, tool / brush pattern in `tools.rs`, additive GPU edits) and the M2 note on rock steering.
 
 ## Milestones
 
@@ -25,7 +25,7 @@ Scope and acceptance criteria: [`MILESTONES.md`](MILESTONES.md).
 | M2 | Simulation reference model (CPU) | done | `feature/m2-sim-reference` | Merged into `main`. Weiss et al. Algorithm 1 + 3 traffic rules; crowd 10k 4 % overlap, foraging 0.4 % |
 | M3 | Rendering and first colony | done | `feature/m3-render` | Merged into `main`. Chrome 158: 60 fps at 3000 ants (CPU backend), trails at ~1 min |
 | M4 | GPU simulation | done | `feature/m4-gpu-sim` | Chrome 158: 10k 60.00 fps / 0.00 % dropped (sim 1.8 ms, render 6.7 ms GPU); 50k 59.98 fps |
-| M5 | UI shell and basic tools | todo | `feature/m5-ui-tools` | |
+| M5 | UI shell and basic tools | done | `feature/m5-ui-tools` | Food brush (owner: continuous add, gradual remove), HTML UI + trail legend + trail-life control, commands; Chrome check by the owner OK |
 | M6 | Rocks | todo | `feature/m6-rocks` | |
 | M7 | Follow, population, parameters | todo | `feature/m7-follow-params` | Decide T4 (follow camera) |
 | M8 | Terrain relief: rendering and sculpting | todo | `feature/m8-terrain` | |
@@ -42,6 +42,12 @@ Status values: `todo`, `in-progress`, `blocked`, `done`.
 ## Decisions log
 
 <!-- Newest first. Format: YYYY-MM-DD — decision — rationale -->
+
+- 2026-12-06 — M5 release: committed, fast-forward merged into `main` and pushed by the agent **on the owner's explicit request** (one-off; ask for every milestone).
+- 2026-12-06 — M5 owner request: a **control for the trail evaporation** (F11 "trail evaporation", brought forward from M7). Agent decisions: shown as "trail life" = `1 / evaporation` seconds (default 20 s) with − / + buttons stepping through 5 / 10 / 20 / 40 / 80 / 160 s (`command::TRAIL_LIFE`), keys `[` / `]`, command `trail-life shorter|longer|S`; new `SimBackend::set_params` (GPU: uniform re-upload). M7 turns it into the general parameter panel (sliders, reset to defaults).
+- 2026-12-06 — M5 owner request during the Chrome check: a **legend of the overlay colours** (added: shown while the trails are on, bottom right).
+- 2026-12-06 — M5 owner answers: food tool = **continuous brush** (holding the button grows food under the cursor, longer = more food; over "click = pile S/M/L" and "click, fixed size"); remove = **gradual** (holding over a pile shrinks it until it is gone; over "removes whole piles"). The 64-pile limit was stated in the question.
+- 2026-12-06 — M5 agent decisions: see "M5 result" (fixed pile slots with additive GPU edits, CPU pile estimate = readback + replay, brush constants, command text form, UI layout, `?dev` overlay, keys V / B / X, trail-life control).
 
 - 2026-12-06 — M2 owner decision: **keep the three traffic rules** (ants go inside the nest 1–3 s and come out where the rim is free; a searching ant blocked > 1 s turns back for a few seconds; a searching ant held against its nest goes back in) over pass-through near nest / piles and over "video method only + lower density". Collisions stay strict between all ants on the surface. The owner's screenshot from Pezzza's video shows the tangential avoidance, which is implemented as drawn.
 - 2026-12-06 — M2 agent decisions: paper values kept (blend 0.0385, 1 + 6 iterations, omega 1.2); horizon 1 s / range 6 / strength 0.3 (Pezzza: 2.5 s; 1 s is enough here and costs a quarter); carrier mass 3; no friction / XSPH / acceleration clamp; nest radius `max(authored, 0.1 sqrt(population))`; deposits per distance walked; heavy 10k crowd test kept out of the default test run (`#[ignore]`), a 2k version runs in CI.
@@ -67,6 +73,33 @@ Status values: `todo`, `in-progress`, `blocked`, `done`.
 - 2026-12-06 — Repo created with documents only (owner choice); spike code is ported milestone by milestone from `killkrt/antology_spike` @ `e6db9b2`.
 - 2026-12-06 — Repo named `antology`, **private for now** (owner choice; GitHub Pages on a free account needs it public — make it public before the first deploy). The spike repo was renamed to `antology_spike` (owner choice).
 - 2026-12-06 — Architecture: Option C (all GPU), from the spike recommendation.
+
+## M5 result (2026-12-06)
+
+Design (agent decisions; details in the module docs):
+- **Food edits** (`crates/antsim/src/food.rs`): piles live in fixed slots (`MAX_FOOD_PILES` = 64, slot k of `Scenario::food` = pile k; authored amount 0 = free slot; trailing free slots are trimmed). Edits `PileEdit::{Place, Grow (+ moves the centre), Shrink (from remaining and authored), Clear}` applied between steps in issue order: `Sim::edit_pile` (CPU reference) and the `food_edit` kernel (`shaders/food.wgsl`, one thread, before the frame's steps, also while paused; edits buffer `PileEdits`, up to `MAX_PILE_EDITS` = 128 per submission). Invariant remaining <= authored, so the CPU keeps authored amounts / centres exactly (T1); remaining amounts live on the GPU: `SimBackend::piles()` = newest state readback (tagged with the submission serial) + replay of the edits submitted after it.
+- **Brush** (`crates/antology/src/tools.rs`, pure + unit tests): add 3000 units / s held; grows the nearest pile whose edge is within `JOIN_GAP` 2.5 of the cursor and moves its centre towards the cursor by the added mass (a fast stroke leaves a row of piles); else a new pile in a free slot (also reuses depleted piles when auto-refill is off). Max 20,000 per pile (`antsim::MAX_PILE_AMOUNT`). Remove: 4000 units / s from every pile within `ERASE_RADIUS` 2.5, cleared when empty. Piles keep 2 units from nests (a growing pile slides away from the nest) and 1 from the border. Problems ("Food pile limit reached", "Too close to the nest") show as a toast.
+- **Commands** (`crates/antology/src/command.rs`, T8): `Command::{Tool, Pause, Speed, Overlay, ResetView, Food}` with a text form shared by the HTML buttons (`data-cmd`), keys and the `cmd=` parameter (`;`-separated, `@S` = at simulated second S; web values URL-decoded). Keys: Space, 1-4, P, C, **V navigate / B add food / X remove food**. Native run is driven by keys + `--cmd`; `--shot` also takes `--cmd` (food commands) for headless checks.
+- **Pointer**: left button = active tool (navigate: pan; food tools: hold to paint), Shift+left / middle = pan, right = orbit. Ground picking = camera ray vs. ground plane on the CPU (`OrbitCamera::ground_point`, T2). Brush ring drawn by the ground shader (`Globals.brush`, 224 bytes now). Touch: one finger paints with a food tool active (else orbit, as before).
+- **UI** (`index.html` markup + CSS, wired from Rust in `platform/web.rs`): tool bar (left), time bar with "reached N×" (bottom centre), trails / reset view (bottom right), trail legend above them while the overlay is on (`data-show="overlay"`, owner request), statistics (top right: ants, food collected, food left, time, frame rate), toast (top centre). DOM writes only on change. Narrow screens (< 640 px) get a first rearrangement; M13 does the real phone / tablet layouts. The old status lines are the developer overlay `?dev` (top left); natively they stay in the window title (+ tool).
+
+Done so far:
+- [x] `antsim` food edits + tests (`tests/m5.rs`: slots / trimming; dropped pile is collected and gets a trail; removed pile: only ants already carrying deliver, trail fades below 20 %).
+- [x] GPU `food_edit` kernel; `--gpubench` gained `GPUBENCH-EDIT` (step 10: same edit sequence on CPU and GPU, piles equal exactly, estimate equal): PASS at 1k (`--steps=60`).
+- [x] Headless `--shot --backend=gpu --ants=10000 --cmd="@5 food add 0 55 3"`: new trail to the dropped pile at 60 s; with `@60 food remove 0 55 10` the trail has faded at 120 s.
+- [x] Unit tests (workspace), clippy both targets, `cargo fmt --check` clean; `trunk build --release --public-url /antology/` builds.
+- [x] Full `--gpubench` (default 1k / 10k) after the kernel change: `GPUBENCH-RESULT PASS` (all STEP / VALIDATE / EDIT lines).
+- [x] **Chrome check** (2026-12-06, done by the owner in Chrome on `trunk serve`, agent opened / closed the tab): food brush, new trails, removal and fading, pause / speeds, statistics: **all OK**; the owner asked for the overlay legend, added and checked. **M5 acceptance met.**
+- [x] Safari 27.2 smoke check (WebKit, `browser_batch.sh Safari`, 10k, `cmd=` with food edits): runs, no shader errors, food edit applied (tab partly hidden: only 3.2 s simulated; exploratory).
+- [x] Trail-life control (owner request after the Chrome check): `--shot --backend=gpu --ants=10000 --at=60 --overlay --cmd="trail-life 5"` vs `"trail-life 160"`: narrow trails only where ants walk vs. a to-nest field over most of the world (the parameter reaches the GPU kernels). Checked on screen by the owner in Chrome: OK.
+- [x] Native run driven by CLI commands (`--cmd="overlay on;speed 2;tool food-add;@1 food add 0 55 2;@4 food remove 0 55 5;@6 pause"`): commands run at their times, pause holds (sim_t 6.0 s), 60 fps.
+
+Known issues / notes for later milestones:
+- The brush makes many small piles if stroked fast (one per `JOIN_GAP` of travel); the 64-pile limit then shows a toast. If owners find it limiting, raise `MAX_FOOD_PILES` only with a look at the per-ant pile loops (behaviour `nearest_pile`, contacts / finish disc loops run over all piles every iteration).
+- `GpuBackend::piles()` is exact for authored amounts; remaining amounts lag by the readback latency (ants' pick-ups in those frames), which only affects which pile the brush joins.
+- Natively `gpu_render_ms` in the `MEASURE` line reads ~0 (render-pass timestamps on Metal); Chrome / Safari report it. Not investigated (not an M5 criterion).
+- Keyboard focus: UI buttons give the focus back to the canvas after a click (keys keep working).
+- Rocks (M6) can follow the same pattern: authored on the CPU, a tool in `tools.rs`, commands `rock add / remove`, edits uploaded as a field (T5).
 
 ## M4 result (2026-12-06)
 
@@ -180,6 +213,8 @@ Still valid; the implementation and measurements are in "M2 result" above.
 ## Session log
 
 <!-- Newest first. Format: YYYY-MM-DD — milestone — what changed, where it stopped, next step -->
+
+- 2026-12-06 — M5 — done on `feature/m5-ui-tools`, committed, merged into `main` and pushed on the owner's request. Food edits (antsim + GPU `food_edit`, diff PASS), continuous food brush / gradual eraser, command type (UI / keys / `cmd=`), HTML UI with time control, overlay toggle + legend, statistics, `?dev` overlay; Chrome check by the owner OK; trail-life control (owner request) checked in Chrome. Next: M6 in a new session.
 
 - 2026-12-06 — M4 — done on `feature/m4-gpu-sim`, committed, merged into `main` and pushed on the owner's request. GPU backend (all stages in WGSL), diff harness with re-synced steps (PASS 1k / 10k), crowd 4.02 % on the GPU, Chrome 10k 60.00 fps / 0 % dropped, 50k 59.98 fps, Safari smoke OK, browser batch tooling. Next: M5 in a new session.
 

@@ -1,5 +1,5 @@
 // Flat ground plane covering the world square with faint grid lines and the
-// optional pheromone overlay (F7; key P until the M5 UI). Placeholder look;
+// optional pheromone overlay (F7) and the tool brush ring. Placeholder look;
 // the terrain (M8) replaces it with a height field.
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -69,6 +69,16 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
         let a = vec2<f32>(1.0) - exp(-vec2<f32>(home, food) * gain);
         color = mix(color, vec3<f32>(0.20, 0.45, 0.95), a.x * 0.75); // to-home: blue
         color = mix(color, vec3<f32>(0.95, 0.30, 0.12), a.y * 0.85); // to-food: red
+    }
+
+    // Tool brush ring (M5 food tools): a faint disc with an anti-aliased rim.
+    if (g.brush.w > 0.0) {
+        let dist = length(in.world - g.brush.xy);
+        let px = max(fwidth(dist), 1e-4);
+        let rim = 1.0 - smoothstep(px, 2.5 * px, abs(dist - g.brush.z));
+        let tint = select(vec3<f32>(0.95, 0.25, 0.15), vec3<f32>(0.85, 0.95, 0.30), g.brush.w < 1.5);
+        color = mix(color, tint, select(0.0, 0.15, dist < g.brush.z));
+        color = mix(color, tint, rim * 0.9);
     }
 
     // Simple Lambert term so lit geometry matches the ground.

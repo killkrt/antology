@@ -4,7 +4,12 @@
 //! binary PPM.
 //!
 //! `cargo run --release -p antology -- --shot=<file.ppm> [--backend=gpu] [--at=60]
-//!  [--ants=3000] [--px=1600x1000] [--overlay] [--view=x,z,distance[,yaw,pitch]]`
+//!  [--ants=3000] [--px=1600x1000] [--overlay] [--view=x,z,distance[,yaw,pitch]]
+//!  [--cmd="@20 food add 60 60 2;@60 food remove 60 60 5"]`
+//!
+//! `--cmd`: the `cmd=` list of the app (`command.rs`); only `food` and
+//! `trail-life` commands act here (applied at their simulated time, between steps), so food edits
+//! and their trails can be checked headless.
 //!
 //! Write into a scratch directory, never into the repo. Convert with
 //! `sips -s format png in.ppm --out out.png`.
@@ -13,6 +18,7 @@ use antsim::{SIM_DT, Scenario};
 
 use crate::backend::{CpuBackend, GpuBackend, GpuCtx, SimBackend};
 use crate::camera::OrbitCamera;
+use crate::command::{Command, parse_list};
 use crate::platform::query_param;
 use crate::render::{Globals, Renderer, Targets};
 
@@ -48,12 +54,43 @@ pub fn run(path: &str) -> Result<(), String> {
         other => return Err(format!("unknown backend '{other}'")),
     };
     let steps = (at / SIM_DT).round() as u32;
+    let mut schedule = parse_list(&query_param("cmd").unwrap_or_default())?;
+    schedule.retain(|s| matches!(s.cmd, Command::Food { .. } | Command::TrailLife(_)));
     let t0 = std::time::Instant::now();
-    // Chunks of one simulated second (bounded command buffers on the GPU).
-    for k in (0..steps).step_by(60) {
-        backend.step(&ctx, (steps - k).min(60));
+    let mut done = 0u32;
+    while done < steps || !schedule.is_empty() {
+        // Food commands due now (the pile estimate needs the newest readback).
+        backend.prepare(&ctx, false);
+        while let Some(s) = schedule.first().filter(|s| s.at.is_none_or(|t| (t / SIM_DT).round() as u32 <= done)) {
+            match s.cmd {
+                Command::Food { add, x, y, seconds } => {
+                    let rate = if add { crate::tools::ADD_RATE } else { crate::tools::REMOVE_RATE };
+                    let problem = crate::tools::apply(backend.as_mut(), add, x, y, (rate * seconds).round() as u32);
+                    log::info!("t = {:.1} s: {:?} {}", done as f32 * SIM_DT, s.cmd, problem.unwrap_or(""));
+                }
+                Command::TrailLife(change) => {
+                    let mut params = backend.scenario().params;
+                    params.evaporation = 1.0 / change.apply(1.0 / params.evaporation);
+                    backend.set_params(params);
+                    log::info!("t = {:.1} s: trail life {:.0} s", done as f32 * SIM_DT, 1.0 / params.evaporation);
+                }
+                _ => {}
+            }
+            schedule.remove(0);
+        }
+        if done >= steps {
+            break;
+        }
+        // Chunks of at most one simulated second (bounded command buffers on
+        // the GPU), split at the next command.
+        let next = schedule.first().and_then(|s| s.at).map_or(steps, |t| ((t / SIM_DT).round() as u32).max(done + 1));
+        let n = (next.min(steps) - done).min(60);
+        backend.step(&ctx, n);
         device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("poll: {e}"))?;
+        done += n;
     }
+    backend.step(&ctx, 0);
+    device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("poll: {e}"))?;
     backend.prepare(&ctx, overlay);
     log::info!("{steps} steps in {:.1} s; {:?}", t0.elapsed().as_secs_f64(), backend.stats());
 

@@ -56,6 +56,24 @@ impl SimBackend for CpuBackend {
         }
     }
 
+    fn scenario(&self) -> &Scenario {
+        self.sim.scenario()
+    }
+
+    fn piles(&self) -> Vec<antsim::sim::FoodPile> {
+        self.sim.food().to_vec()
+    }
+
+    fn edit_piles(&mut self, edits: &[(usize, antsim::PileEdit)]) {
+        for &(k, e) in edits {
+            self.sim.edit_pile(k, e);
+        }
+    }
+
+    fn set_params(&mut self, params: antsim::Params) {
+        self.sim.set_params(params);
+    }
+
     fn buffers(&self) -> SceneBuffers<'_> {
         SceneBuffers { ants: &self.ants, mounds: &self.mounds, field: &self.field }
     }

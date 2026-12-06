@@ -19,6 +19,15 @@
 //! | 7 | `field_apply`, `field_diffuse` (active channels only) | `Field::update` |
 //! | 8 | `food` → piles, mound table, step counter | `Sim::update_food` |
 //!
+//! Food edits (`antsim::food`, the M5 brush) are queued by `edit_piles`,
+//! written to a small buffer and applied by `food_edit` at the start of the
+//! next submission, before its steps (also while paused). The CPU keeps the
+//! authored amounts and centres exactly (`scenario.food`); the remaining
+//! amounts live on the GPU, so `piles()` estimates them from the newest
+//! state readback plus the edits submitted after it (replayed with
+//! `antsim::food::apply_pile_edit`). Readbacks are tagged with the
+//! submission serial for this.
+//!
 //! A grid build = `grid_clear`, `grid_count`, multi-level exclusive scan of
 //! the cell counters (`scan.wgsl`), `grid_scatter` (exact counting sort).
 //! On request (`request_overlap`) the frame's last step is followed by a
@@ -34,12 +43,13 @@
 //! group lists exactly the bindings it uses. Every layout stays within 8
 //! storage buffers per stage (WebGPU default limit).
 
+use antsim::food::{PileEdit, apply_pile_edit};
 use antsim::population::Population;
 use antsim::scenario::food_radius;
-use antsim::sim::{CONTACT_CELL, LOOK_CELL, effective_nest, spawn_radius};
+use antsim::sim::{CONTACT_CELL, FoodPile, LOOK_CELL, effective_nest, spawn_radius};
 use antsim::{
-    ANT_RADIUS, Ant, CHANNELS, CONTACT_DIST, Circle, FIELD_CELL, FieldLayout, MAX_COLONIES, MAX_FOOD_PILES, SIM_DT,
-    Scenario,
+    ANT_RADIUS, Ant, CHANNELS, CONTACT_DIST, Circle, FIELD_CELL, FieldLayout, FoodSpec, MAX_COLONIES, MAX_FOOD_PILES,
+    SIM_DT, Scenario,
 };
 use bytemuck::{Pod, Zeroable};
 
@@ -51,6 +61,8 @@ const WG: u32 = 64;
 const SCAN_BLOCK: u32 = 1024;
 const MAX_GROUPS: u32 = 65_535;
 const STATE_POOL: usize = 3;
+/// Food edits applied per submission (more wait for the next frame).
+pub const MAX_PILE_EDITS: usize = 128;
 
 /// Mirrors `SimParams` in `shaders/sim_common.wgsl`.
 #[repr(C)]
@@ -157,6 +169,30 @@ pub struct SimState {
     pub piles: [Pile; MAX_FOOD_PILES],
 }
 
+/// Mirrors `PileEdit` in `shaders/sim_common.wgsl` (`antsim::PileEdit::encode`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub struct PileEditGpu {
+    pub center: [f32; 2],
+    pub slot: u32,
+    pub op: u32,
+    pub amount: u32,
+    pub _pad0: u32,
+}
+
+/// Mirrors `PileEdits` in `shaders/sim_common.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct PileEdits {
+    pub count: u32,
+    pub _pad0: u32,
+    pub items: [PileEditGpu; MAX_PILE_EDITS],
+}
+
+fn pile_from_gpu(p: &Pile) -> FoodPile {
+    FoodPile { x: p.center[0], y: p.center[1], authored: p.authored, remaining: p.remaining }
+}
+
 /// Fixed-point scale of the overlap sum (`OVERLAP_FIX` in `sim_common.wgsl`).
 const OVERLAP_FIX: f64 = 65_536.0;
 
@@ -235,6 +271,7 @@ struct Pipelines {
     field_apply: wgpu::ComputePipeline,
     field_diffuse: wgpu::ComputePipeline,
     food: wgpu::ComputePipeline,
+    food_edit: wgpu::ComputePipeline,
 }
 
 struct BindGroups {
@@ -257,6 +294,7 @@ struct BindGroups {
     field_apply: wgpu::BindGroup,
     field_diffuse: wgpu::BindGroup,
     food: wgpu::BindGroup,
+    food_edit: wgpu::BindGroup,
 }
 
 pub struct GpuBackend {
@@ -288,6 +326,17 @@ pub struct GpuBackend {
     overlap_requested: bool,
     pool: ReadbackPool,
     latest: Option<SimState>,
+    edits: wgpu::Buffer,
+    /// Food edits not yet encoded (applied at the next submission).
+    edit_queue: Vec<(usize, PileEdit)>,
+    /// Food edits submitted but not yet visible in a readback: (submission
+    /// serial, slot, edit).
+    pending: Vec<(u64, usize, PileEdit)>,
+    /// Submissions encoded so far (readback tag).
+    submissions: u64,
+    /// Piles as of submission `base_tag` (newest readback, or the scenario).
+    base_piles: [FoodPile; MAX_FOOD_PILES],
+    base_tag: u64,
 }
 
 fn buffer(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -373,6 +422,7 @@ impl GpuBackend {
             field_apply: pipe("field", "field_apply"),
             field_diffuse: pipe("field", "field_diffuse"),
             food: pipe("food", "food"),
+            food_edit: pipe("food", "food_edit"),
         };
 
         // --- Buffers (zero-initialised: every slot starts dead, like antsim).
@@ -391,6 +441,7 @@ impl GpuBackend {
         let deposit = buffer(device, "deposits", field_bytes, st | U::COPY_DST);
         let mounds = buffer(device, "mounds (gpu)", (MOUND_COUNT * size_of::<Mound>()) as u64, st | U::COPY_DST);
         let state = buffer(device, "sim state", size_of::<SimState>() as u64, st | U::COPY_DST | U::COPY_SRC);
+        let edits = buffer(device, "food edits", size_of::<PileEdits>() as u64, st | U::COPY_DST);
         let ant_cell = buffer(device, "ant cell", cap * 4, st);
         let ant_rank = buffer(device, "ant rank", cap * 4, st);
 
@@ -535,6 +586,7 @@ impl GpuBackend {
             ),
             field_diffuse: bind(device, "field diffuse", &pipes.field_diffuse, &[(0, p), (1, &field), (2, &field_tmp)]),
             food: bind(device, "food", &pipes.food, &[(0, p), (1, &state), (2, &mounds)]),
+            food_edit: bind(device, "food edit", &pipes.food_edit, &[(1, &state), (2, &mounds), (3, &edits)]),
         };
         if let Some(e) = scope.pop().await {
             return Err(format!("GPU simulation setup failed: {e}"));
@@ -571,6 +623,10 @@ impl GpuBackend {
         }
         queue.write_buffer(&mounds, 0, bytemuck::cast_slice(&table));
         queue.write_buffer(&state, 0, bytemuck::bytes_of(&sim_state));
+        let mut base_piles = [FoodPile { x: 0.0, y: 0.0, authored: 0, remaining: 0 }; MAX_FOOD_PILES];
+        for (b, p) in base_piles.iter_mut().zip(&sim_state.piles) {
+            *b = pile_from_gpu(p);
+        }
 
         let backend = Self {
             population,
@@ -594,6 +650,12 @@ impl GpuBackend {
             overlap_requested: false,
             pool: ReadbackPool::new(device, "sim state readback", size_of::<SimState>() as u64, STATE_POOL),
             latest: None,
+            edits,
+            edit_queue: Vec::new(),
+            pending: Vec::new(),
+            submissions: 0,
+            base_piles,
+            base_tag: 0,
             scenario,
         };
         backend.upload_params(queue);
@@ -719,14 +781,31 @@ impl GpuBackend {
             self.upload_params(queue);
             self.params_dirty = false;
         }
-        if steps == 0 && !self.overlap_requested {
+        if steps == 0 && !self.overlap_requested && self.edit_queue.is_empty() {
             return false;
+        }
+        self.submissions += 1;
+        let edits = self.edit_queue.len().min(MAX_PILE_EDITS);
+        if edits > 0 {
+            let mut buf = PileEdits::zeroed();
+            buf.count = edits as u32;
+            for ((slot, e), item) in self.edit_queue.drain(..edits).zip(buf.items.iter_mut()) {
+                let (op, x, y, amount) = e.encode();
+                *item = PileEditGpu { center: [x, y], slot: slot as u32, op, amount, _pad0: 0 };
+                self.pending.push((self.submissions, slot, e));
+            }
+            queue.write_buffer(&self.edits, 0, bytemuck::bytes_of(&buf));
         }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("simulation (gpu)"),
                 timestamp_writes: if steps > 0 { timestamps } else { None },
             });
+            if edits > 0 {
+                pass.set_pipeline(&self.pipes.food_edit);
+                pass.set_bind_group(0, &self.bgs.food_edit, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
             for _ in 0..steps {
                 self.encode_step(&mut pass);
             }
@@ -798,6 +877,14 @@ impl GpuBackend {
         queue.write_buffer(&self.state, 0, bytemuck::bytes_of(&state));
         queue.write_buffer(&self.mounds, 0, bytemuck::cast_slice(&table));
         self.steps = sim.steps();
+        self.scenario.food = sim.scenario().food.clone();
+        self.params_dirty = true;
+        self.edit_queue.clear();
+        self.pending.clear();
+        self.base_tag = self.submissions;
+        for (b, p) in self.base_piles.iter_mut().zip(&state.piles) {
+            *b = pile_from_gpu(p);
+        }
     }
 }
 
@@ -852,15 +939,63 @@ impl SimBackend for GpuBackend {
         if !self.encode(gpu.queue, &mut encoder, steps, timestamps) {
             return;
         }
-        self.pool.encode_copy(&mut encoder, &self.state, self.steps as u64);
+        self.pool.encode_copy(&mut encoder, &self.state, self.submissions);
         gpu.queue.submit([encoder.finish()]);
         self.pool.after_submit();
     }
 
     fn prepare(&mut self, _gpu: &GpuCtx, _field: bool) {
-        if let Some((_, bytes)) = self.pool.take_latest() {
-            self.latest = Some(bytemuck::pod_read_unaligned(&bytes));
+        if let Some((tag, bytes)) = self.pool.take_latest() {
+            let state: SimState = bytemuck::pod_read_unaligned(&bytes);
+            if tag >= self.base_tag {
+                self.base_tag = tag;
+                for (b, p) in self.base_piles.iter_mut().zip(&state.piles) {
+                    *b = pile_from_gpu(p);
+                }
+                self.pending.retain(|&(serial, _, _)| serial > tag);
+            }
+            self.latest = Some(state);
         }
+    }
+
+    fn scenario(&self) -> &Scenario {
+        &self.scenario
+    }
+
+    fn piles(&self) -> Vec<FoodPile> {
+        let mut piles = self.base_piles;
+        let queued = self.edit_queue.iter().map(|&(k, e)| (k, e));
+        for (k, e) in self.pending.iter().map(|&(_, k, e)| (k, e)).chain(queued) {
+            apply_pile_edit(&mut piles[k], e);
+        }
+        piles[..self.scenario.food.len()].to_vec()
+    }
+
+    fn set_params(&mut self, params: antsim::Params) {
+        self.scenario.params = params;
+        self.params_dirty = true;
+    }
+
+    fn edit_piles(&mut self, edits: &[(usize, PileEdit)]) {
+        let before = self.scenario.food.len();
+        for &(k, e) in edits {
+            assert!(k < MAX_FOOD_PILES, "pile slot {k} out of range");
+            let food = &mut self.scenario.food;
+            if k >= food.len() {
+                food.resize(k + 1, FoodSpec { x: 0.0, y: 0.0, amount: 0 });
+            }
+            // Authored amounts follow the same rule exactly (remaining <=
+            // authored always holds, so it does not affect them).
+            let f = food[k];
+            let mut pile = FoodPile { x: f.x, y: f.y, authored: f.amount, remaining: f.amount };
+            apply_pile_edit(&mut pile, e);
+            food[k] = FoodSpec { x: pile.x, y: pile.y, amount: pile.authored };
+            while food.last().is_some_and(|f| f.amount == 0) {
+                food.pop();
+            }
+            self.edit_queue.push((k, e));
+        }
+        self.params_dirty |= self.scenario.food.len() != before;
     }
 
     fn stats(&self) -> SimStats {

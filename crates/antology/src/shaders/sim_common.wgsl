@@ -115,6 +115,23 @@ struct SimState {
     piles: array<Pile, MAX_FOOD_PILES>,
 };
 
+// One food edit (`antsim::PileEdit`, `PileEdit::encode`), applied by
+// `food_edit` (food.wgsl) between steps, in order.
+struct PileEdit {
+    center: vec2<f32>,
+    slot: u32,
+    op: u32,     // 1 place, 2 grow, 3 shrink, 4 clear (PileEdit::OP_*)
+    amount: u32,
+    _pad0: u32,
+};
+
+// The edits of one frame (`backend::gpu::PileEdits`).
+struct PileEdits {
+    count: u32,
+    _pad0: u32,
+    items: array<PileEdit, MAX_PILE_EDITS>,
+};
+
 const TAU: f32 = 6.28318530717958647;
 const WG: u32 = 64u;
 const NO_CELL: u32 = 0xffffffffu;

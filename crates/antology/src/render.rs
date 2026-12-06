@@ -35,9 +35,16 @@ pub struct Globals {
     pub counts: [u32; 4],
     pub colony_color: [[f32; 4]; antsim::MAX_COLONIES],
     pub food_color: [f32; 4],
+    /// Tool brush ring on the ground: x, z (world), radius, mode (0 none,
+    /// `BRUSH_ADD`, `BRUSH_REMOVE`).
+    pub brush: [f32; 4],
 }
 
-const _: () = assert!(size_of::<Globals>() == 208);
+const _: () = assert!(size_of::<Globals>() == 224);
+
+/// `Globals::brush` modes.
+pub const BRUSH_ADD: f32 = 1.0;
+pub const BRUSH_REMOVE: f32 = 2.0;
 
 impl Globals {
     pub fn new(view_proj: glam::Mat4, time_s: f32, world: &WorldInfo, grid_spacing: f32, overlay_gain: f32) -> Self {
@@ -50,6 +57,7 @@ impl Globals {
             counts: [world.colonies, 0, 0, 0],
             colony_color: COLONY_COLORS,
             food_color: FOOD_COLOR,
+            brush: [0.0; 4],
         }
     }
 }

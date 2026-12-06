@@ -20,6 +20,7 @@
 
 pub mod ant;
 pub mod field;
+pub mod food;
 pub mod grid;
 pub mod params;
 pub mod population;
@@ -30,6 +31,7 @@ pub mod stats;
 
 pub use ant::{Ant, ants_as_bytes};
 pub use field::{Field, FieldLayout};
+pub use food::{MAX_PILE_AMOUNT, PileEdit};
 pub use grid::Grid;
 pub use params::Params;
 pub use population::Population;

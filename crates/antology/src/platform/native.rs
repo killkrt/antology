@@ -8,7 +8,8 @@ use std::time::Instant;
 use winit::event_loop::EventLoop;
 use winit::window::{Window, WindowAttributes, WindowLevel};
 
-use super::Status;
+use super::{Controls, Stats, Status};
+use crate::command::Command;
 
 /// The native app has no page to keep a message on: exit after a fatal error.
 pub const EXIT_ON_FATAL: bool = true;
@@ -69,6 +70,32 @@ pub fn show_status(window: &Window, status: &Status) {
     static LOGGED: OnceLock<()> = OnceLock::new();
     LOGGED.get_or_init(|| log::info!("{}\n{}", status.adapter, status.limits));
     window.set_title(&format!("Antology — {} — {}", status.frame, status.sim));
+}
+
+/// Natively there is no HTML UI: commands come from the keyboard and the
+/// `--cmd=` parameter (handled in `app.rs`).
+pub fn ui_ready() {}
+
+pub fn take_commands() -> Vec<Command> {
+    Vec::new()
+}
+
+/// Natively the controls and statistics are part of the window title
+/// (`show_status`).
+pub fn show_controls(_controls: &Controls) {}
+
+pub fn show_stats(_stats: &Stats) {}
+
+/// Short notice for the user (e.g. "Food pile limit reached").
+pub fn show_toast(text: Option<&str>) {
+    static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().expect("toast lock");
+    if text.map(str::to_string) != *last {
+        if let Some(t) = text {
+            log::info!("{t}");
+        }
+        *last = text.map(str::to_string);
+    }
 }
 
 /// Browser / OS identity for result lines.

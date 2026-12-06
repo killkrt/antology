@@ -9,14 +9,79 @@
     html, body { margin: 0; height: 100%; background: #0f120d; overflow: hidden; }
     #app { display: block; width: 100vw; height: 100vh; touch-action: none; }
 
-    /* Status line: loading message, then fps / adapter / limits (M1 placeholder UI). */
+    /* Loading message, then the developer overlay (`?dev`: frame / sim / adapter / limits). */
     #status {
       position: fixed; top: 8px; left: 8px; margin: 0; padding: 6px 10px;
       font: 12px/1.4 ui-monospace, Menlo, monospace; color: #d8e0d0;
       background: rgba(0, 0, 0, 0.6); border-radius: 6px; pointer-events: none;
-      white-space: pre-wrap; max-width: calc(100vw - 40px); z-index: 10;
+      white-space: pre-wrap; max-width: calc(100vw - 240px); z-index: 10;
     }
     #status[hidden] { display: none; }
+
+    /* UI overlay (M5): driven from Rust (`platform/web.rs`). Buttons carry a
+       `data-cmd` (a `Command`, `command.rs`) and optionally a `data-state`
+       (`aria-pressed` follows it); `data-stat` cells show statistics.
+       Layout stays responsive (M13 refines phone / tablet). */
+    #ui { position: fixed; inset: 0; pointer-events: none; z-index: 5;
+      font: 13px/1.3 -apple-system, system-ui, "Segoe UI", sans-serif; color: #e3e9dc;
+      -webkit-user-select: none; user-select: none; }
+    #ui[hidden] { display: none; }
+    .panel { position: absolute; pointer-events: auto; display: flex; gap: 4px; padding: 5px;
+      background: rgba(18, 22, 15, 0.74); border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 12px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+      -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+    .panel button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+      min-width: 48px; min-height: 44px; padding: 4px 8px; border: 0; border-radius: 8px;
+      background: transparent; color: inherit; font: inherit; font-size: 11px; cursor: pointer;
+      touch-action: manipulation; }
+    .panel button:hover { background: rgba(255, 255, 255, 0.1); }
+    .panel button[aria-pressed="true"] { background: #c9d86a; color: #1b2010; }
+    .panel button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round; }
+    .panel button:focus-visible { outline: 2px solid #c9d86a; outline-offset: 1px; }
+
+    #tools { left: 12px; top: 50%; transform: translateY(-50%); flex-direction: column; }
+    #time { left: 50%; bottom: 12px; transform: translateX(-50%); align-items: center; }
+    #time .speed { min-width: 40px; font-size: 14px; font-weight: 600; }
+    #time button[data-state="paused"] .play { display: none; }
+    #time button[data-state="paused"][aria-pressed="true"] .play { display: block; }
+    #time button[data-state="paused"][aria-pressed="true"] .pause { display: none; }
+    #reached { padding: 0 6px; font-size: 12px; color: #f0c674; white-space: nowrap; }
+    #reached:empty { display: none; }
+    #view { right: 12px; bottom: 12px; align-items: center; }
+    #view .life { display: flex; align-items: center; gap: 2px; padding: 0 2px;
+      border-left: 1px solid rgba(255, 255, 255, 0.1); border-right: 1px solid rgba(255, 255, 255, 0.1); }
+    #view .life button { min-width: 32px; font-size: 18px; font-weight: 600; }
+    #view .life .value { display: flex; flex-direction: column; align-items: center; min-width: 54px; font-size: 11px; }
+    #view .life .value b { font-size: 14px; font-variant-numeric: tabular-nums; }
+    /* Overlay legend, shown while the trails are on (`data-show="overlay"`).
+       Swatches = the overlay colours of `shaders/ground.wgsl` (linear
+       0.95/0.30/0.12 and 0.20/0.45/0.95, in sRGB) over the ground colour. */
+    #legend { right: 12px; bottom: 76px; padding: 8px 12px; flex-direction: column; gap: 6px; pointer-events: none; }
+    #legend[hidden] { display: none; }
+    #legend .row { display: flex; align-items: center; gap: 10px; }
+    #legend .swatch { flex: none; width: 34px; height: 12px; border-radius: 6px; }
+    #legend .food { background: linear-gradient(90deg, rgb(173, 161, 137), rgb(249, 149, 97)); }
+    #legend .home { background: linear-gradient(90deg, rgb(173, 161, 137), rgb(123, 179, 249)); }
+    #legend b { display: block; font-weight: 600; }
+    #legend small { display: block; color: #a9b39f; font-size: 11px; }
+    #stats { right: 12px; top: 12px; margin: 0; padding: 8px 12px; flex-direction: column; gap: 3px;
+      min-width: 150px; pointer-events: none; }
+    #stats div { display: flex; justify-content: space-between; gap: 16px; }
+    #stats dt { color: #a9b39f; }
+    #stats dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
+    #toast { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); padding: 8px 14px;
+      background: rgba(60, 30, 20, 0.88); border-radius: 10px; color: #ffe2d2; font-size: 13px; }
+    #toast[hidden] { display: none; }
+
+    @media (max-width: 640px) {
+      #tools { left: 8px; top: 8px; transform: none; flex-direction: row; }
+      #stats { right: 8px; top: 8px; min-width: 0; padding: 6px 8px; font-size: 11px; }
+      #time { bottom: 8px; }
+      #view { right: 8px; bottom: 64px; }
+      #legend { right: 8px; bottom: 124px; }
+      #toast { top: 64px; }
+    }
 
     /* Friendly "no WebGPU" message (PRODUCT.md §2). Final wording in M15. */
     #nogpu {
@@ -35,6 +100,56 @@
   <!-- No context menu: right-drag orbits the camera (PRODUCT F1). -->
   <canvas id="app" oncontextmenu="return false"></canvas>
   <pre id="status">loading…</pre>
+
+  <!-- UI overlay (hidden until the simulation runs; `platform::ui_ready`). -->
+  <div id="ui" hidden>
+    <nav id="tools" class="panel" aria-label="Tools">
+      <button type="button" data-cmd="tool navigate" data-state="tool navigate" title="Move the view: drag to pan (V)">
+        <svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg>Move</button>
+      <button type="button" data-cmd="tool food-add" data-state="tool food-add" title="Add food: hold the button where food should grow (B)">
+        <svg viewBox="0 0 24 24"><circle cx="8.5" cy="16" r="4"/><circle cx="15" cy="17" r="3"/><circle cx="11.5" cy="10.5" r="2.5"/><path d="M18 3v6M15 6h6"/></svg>Food</button>
+      <button type="button" data-cmd="tool food-remove" data-state="tool food-remove" title="Remove food: hold the button over a pile to shrink it (X)">
+        <svg viewBox="0 0 24 24"><circle cx="8.5" cy="16" r="4"/><circle cx="15" cy="17" r="3"/><circle cx="11.5" cy="10.5" r="2.5"/><path d="M15 6h6"/></svg>Remove</button>
+    </nav>
+
+    <div id="time" class="panel" aria-label="Time">
+      <button type="button" data-cmd="pause" data-state="paused" title="Pause / resume (Space)">
+        <svg class="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>
+        <svg class="play" viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg></button>
+      <button type="button" class="speed" data-cmd="speed 1" data-state="speed 1" title="Normal speed (1)">1×</button>
+      <button type="button" class="speed" data-cmd="speed 2" data-state="speed 2" title="2× speed (2)">2×</button>
+      <button type="button" class="speed" data-cmd="speed 4" data-state="speed 4" title="4× speed (3)">4×</button>
+      <button type="button" class="speed" data-cmd="speed 8" data-state="speed 8" title="8× speed (4)">8×</button>
+      <span id="reached" title="Speed this device actually reaches"></span>
+    </div>
+
+    <div id="view" class="panel" aria-label="View">
+      <button type="button" data-cmd="overlay" data-state="overlay" title="Show the pheromone trails: red = to food, blue = to the nest (P)">
+        <svg viewBox="0 0 24 24"><path d="M3 18c3-7 6 1 9-5s6-3 9-7"/><path d="M3 12c2-3 4-2 6-4" opacity="0.5"/></svg>Trails</button>
+      <div class="life" title="How long trails last before they fade. Shorter: ants switch to new food sooner. Longer: trails stay after the food is gone. ([ and ])">
+        <button type="button" data-cmd="trail-life shorter" title="Trails fade faster ([)">−</button>
+        <span class="value"><b id="trail-life">–</b>trail life</span>
+        <button type="button" data-cmd="trail-life longer" title="Trails last longer (])">+</button>
+      </div>
+      <button type="button" data-cmd="view reset" title="Reset the view (C)">
+        <svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7M6 9.5V20h12V9.5"/></svg>View</button>
+    </div>
+
+    <div id="legend" class="panel" data-show="overlay" aria-label="Trail colours" hidden>
+      <div class="row"><span class="swatch food"></span><div><b>Trail to food</b><small>laid by ants carrying food home</small></div></div>
+      <div class="row"><span class="swatch home"></span><div><b>Trail to the nest</b><small>laid by ants out searching</small></div></div>
+    </div>
+
+    <dl id="stats" class="panel" aria-label="Statistics">
+      <div><dt>Ants</dt><dd data-stat="ants">–</dd></div>
+      <div><dt>Food collected</dt><dd data-stat="collected">–</dd></div>
+      <div><dt>Food left</dt><dd data-stat="food">–</dd></div>
+      <div><dt>Time</dt><dd data-stat="time">–</dd></div>
+      <div><dt>Frame rate</dt><dd data-stat="fps">–</dd></div>
+    </dl>
+
+    <div id="toast" role="status" hidden></div>
+  </div>
 
   <div id="nogpu" hidden>
     <div class="card">
